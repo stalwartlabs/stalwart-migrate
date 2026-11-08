@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.0.8] - Unreleased
+
+### Fixed
+- MySQL/MariaDB stores no longer switch to the local Unix socket reported by the server, so a target on another address of the same host is no longer read through the source server's socket (and wrongly reported as a v0.16 store).
+
 ## [1.0.7] - 2026-11-05
 
 ### Fixed

@@ -28,6 +28,7 @@ impl MysqlStore {
             .max_allowed_packet(config.max_allowed_packet.map(|v| v as usize))
             .wait_timeout(config.timeout.map(|t| t.as_secs() as usize))
             .client_found_rows(true)
+            .prefer_socket(false)
             .tcp_port(config.port as u16);
 
         if config.use_tls {
