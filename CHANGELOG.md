@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.0.8] - Unreleased
+
+### Fixed
+- Every run now retries the objects that failed in earlier runs, so an email whose missing blob was restored is copied by the next run without changing it in v0.16; a run that reports errors prints the `stalwart-migrate report` command that lists them.
+
 ## [1.0.7] - 2026-11-08
 
 ### Fixed

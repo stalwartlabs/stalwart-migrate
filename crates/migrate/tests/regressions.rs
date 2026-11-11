@@ -1125,6 +1125,79 @@ async fn final_run_requires_failed_objects_to_be_fixed_or_accepted() {
     );
 }
 
+// A document that failed is copied by a later run once its cause is fixed, even when the source did not change.
+#[tokio::test]
+async fn later_runs_retry_failed_documents() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed(&source, 10);
+    target.poison.lock().expect("lock").insert(7);
+    let first = run_t(&source, &target, dir.path(), options(4)).await;
+    assert_eq!(first.status, RunStatus::Failed);
+    assert_eq!(first.stats.errors, 1);
+    assert!(
+        !target.world.lock().expect("lock").accounts[&1]
+            .records
+            .contains_key(&(Collection::Email, 7))
+    );
+
+    target.poison.lock().expect("lock").clear();
+    let second = run_t(&source, &target, dir.path(), options(4)).await;
+    assert_eq!(second.status, RunStatus::Ok, "{:?}", second.error);
+    assert_eq!(second.stats.errors, 0);
+    assert_eq!(second.stats.accounts_unchanged, 0);
+    assert!(
+        target.world.lock().expect("lock").accounts[&1]
+            .records
+            .contains_key(&(Collection::Email, 7))
+    );
+
+    let mut final_run = options(4);
+    final_run.kind = RunKind::Final;
+    let finalized = run_t(&source, &target, dir.path(), final_run).await;
+    assert_eq!(finalized.status, RunStatus::Ok, "{:?}", finalized.error);
+    assert!(finalized.succeeded());
+}
+
+// A document that still fails when retried is reported again, so each run fails until it is fixed or accepted.
+#[tokio::test]
+async fn documents_still_failing_are_reported_on_every_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed(&source, 10);
+    target.poison.lock().expect("lock").insert(7);
+    for _ in 0..2 {
+        let run = run_t(&source, &target, dir.path(), options(4)).await;
+        assert_eq!(run.status, RunStatus::Failed);
+        assert_eq!(run.stats.errors, 1);
+    }
+
+    let mut final_run = options(4);
+    final_run.kind = RunKind::Final;
+    final_run.errors = ErrorPolicy::Allow;
+    let accepted = run_t(&source, &target, dir.path(), final_run).await;
+    assert_eq!(accepted.status, RunStatus::Ok, "{:?}", accepted.error);
+}
+
+// A failed document that is copied again is not retried on the runs after it.
+#[tokio::test]
+async fn retried_documents_are_read_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed(&source, 10);
+    target.poison.lock().expect("lock").insert(7);
+    run_t(&source, &target, dir.path(), options(4)).await;
+    target.poison.lock().expect("lock").clear();
+    run_t(&source, &target, dir.path(), options(4)).await;
+    let writes = target.upsert_log.lock().expect("lock").len();
+    let third = run_t(&source, &target, dir.path(), options(4)).await;
+    assert_eq!(third.status, RunStatus::Ok, "{:?}", third.error);
+    assert_eq!(target.upsert_log.lock().expect("lock").len(), writes);
+}
+
 // A registry object the target keeps rejecting is reported once, not on every run.
 #[tokio::test]
 async fn unchanged_registry_failures_are_not_recounted() {

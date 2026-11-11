@@ -21,7 +21,7 @@ use model::{
     AccountRef, Category, CategorySet, ChangeBounds, Collection, Issue, IssueKind, LogCollection,
     RecordBatch, Severity, Source, Subject, Target,
 };
-use state::{AccountPhase, AccountUpdate, CursorMode, CursorRow, StateStore};
+use state::{AccountPhase, AccountUpdate, CursorMode, CursorRow, FailedDocument, StateStore};
 
 use super::{RegistryConverter, context::Context, error::RunError, stats::incr};
 use collection::Existing;
@@ -220,7 +220,7 @@ impl<'x, S: Source, T: Target, St: StateStore, C: RegistryConverter> AccountJob<
                         .is_some_and(|checkpoint| checkpoint < self.bounds.collection(collection))
             });
         if lagging {
-            if Box::pin(self.catch_up()).await? {
+            if Box::pin(self.catch_up(Vec::new())).await? {
                 incr(&context.stats.accounts_full);
             }
             return Ok(());
@@ -230,8 +230,8 @@ impl<'x, S: Source, T: Target, St: StateStore, C: RegistryConverter> AccountJob<
         Ok(())
     }
 
-    pub(crate) async fn delta(&mut self) -> Result<(), RunError> {
-        if self.catch_up().await? {
+    pub(crate) async fn delta(&mut self, failed: Vec<FailedDocument>) -> Result<(), RunError> {
+        if self.catch_up(failed).await? {
             incr(&self.context.stats.accounts_delta);
         }
         Ok(())
@@ -270,7 +270,7 @@ impl<'x, S: Source, T: Target, St: StateStore, C: RegistryConverter> AccountJob<
         })
     }
 
-    async fn catch_up(&mut self) -> Result<bool, RunError> {
+    async fn catch_up(&mut self, failed: Vec<FailedDocument>) -> Result<bool, RunError> {
         let context = self.context;
         self.cursors = context.state.cursors(self.account_id).await?;
         if let Some(message) = self.regressed_cursor() {
@@ -348,6 +348,7 @@ impl<'x, S: Source, T: Target, St: StateStore, C: RegistryConverter> AccountJob<
                 _ => {}
             }
         }
+        self.retry_failed(&failed).await?;
         self.finish().await?;
         Ok(true)
     }

@@ -349,6 +349,15 @@ pub(super) async fn run(args: &RunArgs, shutdown: Shutdown) -> Result<ExitCode, 
     owned?;
     let mut header = Vec::new();
     write_run(&mut header, &summary, RunCommand::Migration)?;
+    if summary.stats.errors > 0 {
+        writeln!(
+            header,
+            "{} objects could not be copied; list them with: stalwart-migrate report --state {} --run {} --severity error",
+            summary.stats.errors,
+            args.state.state.display(),
+            summary.run_id
+        )?;
+    }
     std::io::stdout().lock().write_all(&header)?;
     if is_final && summary.succeeded() {
         match write_final_report(&args.state.state, &summary, &header, target.as_ref()).await {

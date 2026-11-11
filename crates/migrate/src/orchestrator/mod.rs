@@ -291,7 +291,7 @@ impl<S: Source, T: Target, R: Source, St: StateStore, C: RegistryConverter>
                 if stats.errors > 0 {
                     tracing::warn!(
                         errors = stats.errors,
-                        "objects that could not be copied were accepted with --allow-errors; see the report"
+                        "objects that could not be copied were accepted with --allow-errors; list them with stalwart-migrate report --severity error"
                     );
                 }
                 (RunStatus::Ok, None)
@@ -303,7 +303,7 @@ impl<S: Source, T: Target, R: Source, St: StateStore, C: RegistryConverter>
                 finalized = done;
                 tracing::error!(
                     errors = stats.errors,
-                    "run finished with objects that could not be copied; see the report"
+                    "run finished with objects that could not be copied; list them with stalwart-migrate report --severity error"
                 );
                 (RunStatus::Failed, None)
             }

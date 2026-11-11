@@ -9,7 +9,7 @@ use std::mem;
 
 use model::{ChangeSet, Changes, Collection, RecordBatch, Source, Target, WriteMode};
 use roaring::RoaringBitmap;
-use state::{CursorMode, StateStore};
+use state::{CursorMode, FailedDocument, StateStore};
 use tokio::sync::mpsc;
 
 use super::{AccountJob, parallel::WriteSlots, reader::Reader};
@@ -214,6 +214,46 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> AccountJob<'_, 
             let mut pending = bitmap.iter();
             while let Some(mut batch) = self.read_next(collection, &mut pending).await? {
                 self.write_chunked(&mut batch, mode).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn retry_failed(&mut self, failed: &[FailedDocument]) -> Result<(), RunError> {
+        let context = self.context;
+        let account_id = self.account_id;
+        let limit = context.options.tuning.batch_ops.max(1);
+        for group in failed.chunk_by(|left, right| left.collection == right.collection) {
+            let Some(first) = group.first() else {
+                continue;
+            };
+            let collection = first.collection;
+            let mut missing = RoaringBitmap::new();
+            let mut ids = mem::take(&mut self.ids);
+            let mut result = Ok(());
+            for chunk in group.chunks(limit) {
+                ids.clear();
+                ids.extend(chunk.iter().map(|document| document.document_id));
+                match context
+                    .retry(|| {
+                        context.bounded(0, context.target.exists(account_id, collection, &ids))
+                    })
+                    .await
+                {
+                    Ok(copied) => {
+                        missing.extend(ids.iter().copied().filter(|id| !copied.contains(*id)))
+                    }
+                    Err(err) => {
+                        result = Err(err);
+                        break;
+                    }
+                }
+            }
+            self.ids = ids;
+            result?;
+            let mut pending = missing.iter();
+            while let Some(mut batch) = self.read_next(collection, &mut pending).await? {
+                self.write_chunked(&mut batch, WriteMode::Update).await?;
             }
         }
         Ok(())

@@ -7,9 +7,11 @@
 use crate::failpoint::failpoint;
 use std::{cmp::Reverse, sync::Arc};
 
-use model::{AccountRef, Issue, IssueKind, Severity, SharedDeletes, Source, Subject, Target};
+use model::{
+    AccountRef, Collection, Issue, IssueKind, Severity, SharedDeletes, Source, Subject, Target,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
-use state::{AccountPhase, AccountState, AccountUpdate, StateStore};
+use state::{AccountPhase, AccountState, AccountUpdate, FailedDocument, StateStore};
 
 use super::{
     RegistryConverter, RemovalPolicy, RunKind,
@@ -34,8 +36,14 @@ pub(super) fn mass_removal(removed: usize, tracked: usize) -> bool {
     removed >= REMOVAL_GUARD_MIN && removed * 100 > tracked * REMOVAL_GUARD_PERCENT
 }
 
+struct AccountWork {
+    account: AccountRef,
+    state: Option<AccountState>,
+    failed: Vec<FailedDocument>,
+}
+
 pub(super) struct AccountPlan {
-    work: Vec<(AccountRef, Option<AccountState>)>,
+    work: Vec<AccountWork>,
     removed: Vec<u32>,
     removals_held: bool,
 }
@@ -62,19 +70,25 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
             .map(|account| (account.account_id, account))
             .collect();
         let tracked = known.len();
+        let mut failed = self.failed_by_account().await?;
 
         let accounts_listed = accounts.len();
         let mut work = Vec::with_capacity(accounts.len());
         for account in accounts {
             let state = known.remove(&account.account_id);
-            if self.needs_work(&account, state.as_ref()) {
-                work.push((account, state));
+            let failed = failed.remove(&account.account_id).unwrap_or_default();
+            if !failed.is_empty() || self.needs_work(&account, state.as_ref()) {
+                work.push(AccountWork {
+                    account,
+                    state,
+                    failed,
+                });
             } else {
                 incr(&self.stats.accounts_unchanged);
             }
         }
-        work.sort_unstable_by_key(|(account, state): &(AccountRef, Option<AccountState>)| {
-            Reverse(pending_changes(account, state.as_ref()))
+        work.sort_unstable_by_key(|work| {
+            Reverse(pending_changes(&work.account, work.state.as_ref()))
         });
         let removals_held = !self
             .removals_allowed(known.len(), tracked, accounts_listed)
@@ -104,10 +118,10 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
             work,
             &self.write_slots,
             &self.shutdown,
-            move |(account, state), slot| {
+            move |work, slot| {
                 let context = context.clone();
                 async move {
-                    let result = context.account_task(account, state).await;
+                    let result = context.account_task(work).await;
                     drop(slot);
                     result
                 }
@@ -203,13 +217,46 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         }
     }
 
-    async fn account_task(
-        self: Arc<Self>,
-        account: AccountRef,
-        state: Option<AccountState>,
-    ) -> Result<(), RunError> {
-        let result = self.migrate_account(account, state).await;
-        self.settle(account.account_id, result).await
+    async fn account_task(self: Arc<Self>, work: AccountWork) -> Result<(), RunError> {
+        let account_id = work.account.account_id;
+        let result = self.migrate_account(work).await;
+        self.settle(account_id, result).await
+    }
+
+    async fn failed_by_account(&self) -> Result<FxHashMap<u32, Vec<FailedDocument>>, RunError> {
+        let accepted = self.accepted_errors().await?;
+        let limit = self.options.tuning.batch_ops.max(1);
+        let page_limit = u32::try_from(limit).unwrap_or(u32::MAX);
+        let mut failed: FxHashMap<u32, Vec<FailedDocument>> = FxHashMap::default();
+        let mut from = None;
+        loop {
+            let page = self
+                .state
+                .failed_documents(accepted, from, page_limit)
+                .await?;
+            let Some(last) = page.last() else {
+                break;
+            };
+            from = Some(*last);
+            let complete = page.len() < limit;
+            for document in page {
+                if document.collection != Collection::FileNode
+                    && self
+                        .options
+                        .categories
+                        .contains_collection(document.collection)
+                {
+                    failed
+                        .entry(document.account_id)
+                        .or_default()
+                        .push(document);
+                }
+            }
+            if complete {
+                break;
+            }
+        }
+        Ok(failed)
     }
 
     async fn removal_task(self: Arc<Self>, account_id: u32) -> Result<(), RunError> {
@@ -259,11 +306,12 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         }
     }
 
-    async fn migrate_account(
-        self: &Arc<Self>,
-        account: AccountRef,
-        state: Option<AccountState>,
-    ) -> Result<(), RunError> {
+    async fn migrate_account(self: &Arc<Self>, work: AccountWork) -> Result<(), RunError> {
+        let AccountWork {
+            account,
+            state,
+            failed,
+        } = work;
         self.check_shutdown()?;
         self.retry(|| self.source.catch_up()).await?;
         let previous = state.as_ref().and_then(|state| {
@@ -301,8 +349,9 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                 } else if account.change_counter > checkpoint
                     || phase != AccountPhase::Done
                     || !synced.contains_all(required)
+                    || !failed.is_empty()
                 {
-                    job.delta().await
+                    job.delta(failed).await
                 } else {
                     job.refresh_unlogged().await
                 }
