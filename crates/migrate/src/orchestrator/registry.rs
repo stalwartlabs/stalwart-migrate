@@ -8,11 +8,12 @@ use crate::failpoint::failpoint;
 use std::fmt;
 
 use model::{
-    BlobHash, Category, CategorySet, Issue, IssueKind, RegistryEntries, RegistryKey,
+    BlobHash, Category, CategorySet, Explanation, Issue, IssueKind, RegistryEntries, RegistryKey,
     RegistryRecord, Rejection, Severity, Source, Subject, Target, TaskRecord, WriteOutcome,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Map, Value};
+use source_v1::registry_sample_expired_at;
 use state::{ContentHash, RegistryState, RegistryStatus, RegistryUpdate, StateStore};
 
 use super::{
@@ -280,11 +281,10 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                 && previous.target_hash == Some(target_hash)
             {
                 match previous.status {
-                    RegistryStatus::Ok => continue,
+                    RegistryStatus::Ok | RegistryStatus::Dropped => continue,
                     RegistryStatus::Error => {
                         repeated.insert(record.key.clone());
                     }
-                    RegistryStatus::Dropped => {}
                 }
             }
             updates.push(RegistryUpdate {
@@ -629,7 +629,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
     pub(super) async fn registry_blob_pass(&self, pending: BlobRecords) -> Result<(), RunError> {
         let BlobRecords {
             mut writes,
-            updates,
+            mut updates,
             repeated,
             ..
         } = pending;
@@ -638,8 +638,9 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         }
         let in_flight: Vec<RegistryKey> = writes.iter().map(|record| record.key.clone()).collect();
         let mut failed = FxHashSet::default();
+        let mut expired = FxHashSet::default();
         let mut issues = Vec::new();
-        self.drop_missing_registry_blobs(&mut writes, &mut failed, &mut issues)
+        self.drop_missing_registry_blobs(&mut writes, &mut failed, &mut expired, &mut issues)
             .await?;
         for chunk in writes.chunks(self.options.tuning.batch_ops.max(1)) {
             self.check_shutdown()?;
@@ -647,13 +648,22 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
             issues.extend(outcome.issues);
         }
         failed.extend(failed_keys(&issues));
-        issues.retain(
-            |issue| !matches!(&issue.subject, Subject::Registry(key) if repeated.contains(key)),
-        );
+        issues.retain(|issue| match &issue.subject {
+            Subject::Registry(key) => !repeated.contains(key) || expired.contains(key),
+            _ => true,
+        });
         let stored = self
             .stored_hashes(&writes, &failed, &mut issues, &mut Vec::new())
             .await?;
         self.report(None, issues).await?;
+        if !expired.is_empty() {
+            for update in &mut updates {
+                if expired.contains(&update.key) {
+                    update.status = RegistryStatus::Dropped;
+                }
+            }
+            add(&self.stats.registry_dropped, expired.len() as u64);
+        }
         self.commit_registry_updates(updates, &stored, &failed)
             .await?;
         self.state
@@ -697,6 +707,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         &self,
         writes: &mut Vec<RegistryRecord>,
         failed: &mut FxHashSet<RegistryKey>,
+        expired: &mut FxHashSet<RegistryKey>,
         issues: &mut Vec<Issue>,
     ) -> Result<(), RunError> {
         let refs: Vec<(BlobHash, RegistryKey)> = writes
@@ -724,18 +735,42 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         if missing.is_empty() {
             return Ok(());
         }
-        for (hash, key) in refs {
-            if missing.binary_search(&hash).is_ok() {
-                issues.push(Issue::new(
-                    Severity::Error,
-                    IssueKind::Skipped,
-                    Subject::Registry(key.clone()),
-                    format!("blob {hash} is missing in the source; the object was not copied"),
-                ));
-                failed.insert(key);
+        for record in writes.iter() {
+            let Some(hash) = self
+                .target
+                .registry_blob(record)
+                .filter(|hash| missing.binary_search(hash).is_ok())
+            else {
+                continue;
+            };
+            let key = record.key.clone();
+            match registry_sample_expired_at(record) {
+                Some(at) => {
+                    issues.push(
+                        Issue::new(
+                            Severity::Warning,
+                            IssueKind::Dropped,
+                            Subject::Registry(key.clone()),
+                            format!(
+                                "expired at {at} and its blob {hash} is missing in the source; Stalwart had already purged this spam training sample, so it was not copied"
+                            ),
+                        )
+                        .explaining(Explanation::Missing),
+                    );
+                    expired.insert(key);
+                }
+                None => {
+                    issues.push(Issue::new(
+                        Severity::Error,
+                        IssueKind::Skipped,
+                        Subject::Registry(key.clone()),
+                        format!("blob {hash} is missing in the source; the object was not copied"),
+                    ));
+                    failed.insert(key);
+                }
             }
         }
-        writes.retain(|record| !failed.contains(&record.key));
+        writes.retain(|record| !failed.contains(&record.key) && !expired.contains(&record.key));
         Ok(())
     }
 

@@ -1517,6 +1517,68 @@ async fn registry_objects_with_missing_shared_blobs_are_skipped() {
     assert_eq!(verify.status, RunStatus::Ok);
 }
 
+// An expired spam training sample whose blob was purged is dropped once with a warning; an unexpired one stays an error.
+#[tokio::test]
+async fn expired_samples_with_purged_blobs_are_dropped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed(&source, 0);
+    source.put_blob(BlobHash([9; 32]), b"sample");
+    source.put_registry(
+        "SpamTrainingSample",
+        1,
+        serde_json::json!({"blob": 9, "expiresAt": "2024-06-01T00:00:00Z"}),
+    );
+    source.put_registry(
+        "SpamTrainingSample",
+        2,
+        serde_json::json!({"blob": 8, "expiresAt": "2024-06-01T00:00:00Z"}),
+    );
+    source.put_registry(
+        "SpamTrainingSample",
+        3,
+        serde_json::json!({"blob": 7, "expiresAt": "2999-01-01T00:00:00Z"}),
+    );
+    let mut copy = options(8);
+    copy.blob_mode = BlobMode::Copy;
+    let summary = run_t(&source, &target, dir.path(), copy.clone()).await;
+    assert_eq!(summary.stats.errors, 1);
+    assert_eq!(summary.stats.registry_dropped, 1);
+    {
+        let world = target.world.lock().expect("lock");
+        assert!(
+            world
+                .registry
+                .contains_key(&RegistryKey::new("SpamTrainingSample", 1))
+        );
+        assert!(
+            !world
+                .registry
+                .contains_key(&RegistryKey::new("SpamTrainingSample", 2))
+        );
+    }
+    source.put_blob(BlobHash([7; 32]), b"held");
+    let summary = run_t(&source, &target, dir.path(), copy.clone()).await;
+    assert_eq!(summary.status, RunStatus::Ok);
+    assert_eq!(summary.stats.registry_dropped, 0);
+    let rows = SqliteState::open(dir.path())
+        .expect("state")
+        .reports(ReportFilter::default())
+        .await
+        .expect("reports");
+    let dropped: Vec<_> = rows.iter().filter(|row| row.object_id == Some(2)).collect();
+    assert_eq!(dropped.len(), 1, "{rows:#?}");
+    assert_eq!(dropped[0].severity, Severity::Warning);
+    let mut final_run = copy;
+    final_run.kind = RunKind::Final;
+    let summary = run_t(&source, &target, dir.path(), final_run).await;
+    assert_eq!(summary.status, RunStatus::Ok);
+    let verify = summary.verify.expect("verify");
+    assert_eq!(verify.unexplained, 0);
+    assert_eq!(verify.status, RunStatus::Ok);
+}
+
 // A skipped last changelog row does not hide the loss of the rows below it in sample verify.
 #[tokio::test]
 async fn skipped_last_log_row_does_not_hide_tail_loss() {

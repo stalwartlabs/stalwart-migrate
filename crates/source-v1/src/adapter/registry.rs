@@ -196,7 +196,21 @@ pub fn expired_at(record: &RegistryRecord) -> Option<&str> {
         ObjectType::Certificate => NOT_VALID_AFTER,
         _ => EXPIRES_AT,
     };
-    let at = record.json.get(field)?.as_str()?;
+    past_time(&record.json, field)
+}
+
+pub fn expired_sample_at(record: &RegistryRecord) -> Option<&str> {
+    let name = &*record.key.object;
+    if ObjectType::parse(name.strip_prefix(OBJECT_PREFIX).unwrap_or(name))
+        != Some(ObjectType::SpamTrainingSample)
+    {
+        return None;
+    }
+    past_time(&record.json, EXPIRES_AT)
+}
+
+fn past_time<'x>(json: &'x Value, field: &str) -> Option<&'x str> {
+    let at = json.get(field)?.as_str()?;
     at.parse::<UTCDateTime>()
         .is_ok_and(|parsed| parsed.timestamp() <= UTCDateTime::now().timestamp())
         .then_some(at)

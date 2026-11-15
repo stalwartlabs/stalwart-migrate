@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.0.9] - Unreleased
+
+### Fixed
+- Expired spam training samples whose blob v0.16 had already purged are dropped with a warning instead of being reported as errors, so they no longer block `run --final`.
+
 ## [1.0.8] - 2026-11-11
 
 ### Fixed

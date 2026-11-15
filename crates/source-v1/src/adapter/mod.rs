@@ -31,7 +31,8 @@ use tokio::sync::OnceCell;
 pub use error::{OpenError, trc_error};
 pub use global::{is_derived_task_id, is_singleton_task, is_singleton_task_id, singleton_task_id};
 pub use registry::{
-    expired_at as registry_object_expired_at, expires_on_start as registry_object_expires_on_start,
+    expired_at as registry_object_expired_at, expired_sample_at as registry_sample_expired_at,
+    expires_on_start as registry_object_expires_on_start,
     is_certificate as registry_object_is_certificate, is_stored as registry_object_is_stored,
     refreshed_on_start as registry_object_refreshed_on_start,
 };
