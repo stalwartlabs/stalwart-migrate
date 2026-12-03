@@ -81,11 +81,6 @@ pub async fn open_data_store(config: DataStore, scope: SourceScope) -> Result<St
     .map_err(OpenError)
 }
 
-#[cfg(feature = "foundation")]
-pub fn use_external_foundationdb_network() {
-    store::backend::foundationdb::FdbStore::use_external_network();
-}
-
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "failed to open the v0.16 store: {}", self.0)

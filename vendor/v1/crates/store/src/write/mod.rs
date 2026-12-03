@@ -1611,6 +1611,21 @@ impl AssignedIds {
         self.change_ids.iter().map(|id| id.counter)
     }
 
+    pub fn change_ids(
+        &self,
+        account_id: u32,
+        group: impl Into<ChangeGroup>,
+    ) -> impl Iterator<Item = u64> + '_ {
+        let counter = ChangeCounter {
+            account_id,
+            group: group.into(),
+        };
+        self.change_ids
+            .iter()
+            .filter(move |id| id.counter == counter)
+            .map(|id| id.change_id)
+    }
+
     pub fn change_id(&self, account_id: u32, group: impl Into<ChangeGroup>) -> Option<u64> {
         let counter = ChangeCounter {
             account_id,

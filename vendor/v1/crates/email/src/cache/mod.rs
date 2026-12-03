@@ -5,15 +5,20 @@
  */
 
 use common::{
-    ItemDelta, MessageStoreCache, MessageUpdateLock, MessagesCache, Server, Verification,
-    cache::swap::{BLOCKING_CODEC_THRESHOLD, SwapKey, writer::SwapChanges},
+    ItemDelta, MessageCache, MessageStoreCache, MessageUpdateLock, MessagesCache, Server,
+    Verification,
+    cache::{
+        refresh::MAX_DELTA_IDS,
+        swap::{BLOCKING_CODEC_THRESHOLD, SwapKey, writer::SwapChanges},
+    },
 };
-use email::{full_email_cache_build, update_email_cache};
+use email::{KeywordWrites, full_email_cache_build, update_email_cache};
 use mailbox::{full_mailbox_cache_build, update_mailbox_cache};
 use std::{collections::hash_map::Entry, sync::Arc, time::Instant};
 use store::{
     ahash::AHashMap,
     query::log::{Change, Changes, Query},
+    write::AssignedIds,
 };
 use trc::{AddContext, CacheEvent};
 use types::collection::SyncCollection;
@@ -33,6 +38,27 @@ pub trait MessageCacheFetch: Sync + Send {
     ) -> impl Future<Output = trc::Result<Option<Arc<MessageStoreCache>>>> + Send;
 
     fn fresh_messages(&self, account_id: u32) -> Option<Arc<MessageStoreCache>>;
+
+    fn get_current_messages(
+        &self,
+        account_id: u32,
+    ) -> impl Future<Output = trc::Result<Arc<MessageStoreCache>>> + Send;
+
+    fn refresh_messages(
+        &self,
+        account_id: u32,
+        cache: Arc<MessageStoreCache>,
+        start_time: Instant,
+        verified_after: Option<u64>,
+    ) -> impl Future<Output = trc::Result<Arc<MessageStoreCache>>> + Send;
+
+    fn apply_keyword_writes(
+        &self,
+        account_id: u32,
+        cache: &Arc<MessageStoreCache>,
+        writes: &KeywordWrites,
+        assigned_ids: &AssignedIds,
+    ) -> bool;
 }
 
 impl MessageCacheFetch for Server {
@@ -54,6 +80,173 @@ impl MessageCacheFetch for Server {
         revalidate_messages(self, account_id, cache).await
     }
 
+    async fn get_current_messages(&self, account_id: u32) -> trc::Result<Arc<MessageStoreCache>> {
+        let cache = match self.inner.cache.resident_messages(account_id) {
+            Some(cache) => cache,
+            None => match load_cache(self, account_id).await? {
+                LoadedCache::Resident(cache) => cache,
+                LoadedCache::Built(cache) => return Ok(cache),
+            },
+        };
+        let verified_after = self.inner.cache.revalidate.now();
+        self.refresh_messages(account_id, cache, Instant::now(), Some(verified_after))
+            .await
+    }
+
+    async fn refresh_messages(
+        &self,
+        account_id: u32,
+        cache: Arc<MessageStoreCache>,
+        start_time: Instant,
+        verified_after: Option<u64>,
+    ) -> trc::Result<Arc<MessageStoreCache>> {
+        let caches = &self.inner.cache;
+        let revalidate = &caches.revalidate;
+        let lock = cache.update_lock.clone();
+        let entry_epoch = lock.epoch();
+        let (_permit, cache) = match lock.try_update() {
+            Some(permit) => (permit, cache),
+            None => loop {
+                let released = lock.released();
+                let permit = lock.try_update();
+                if permit.is_none() {
+                    released.await;
+                }
+                match (caches.peek_messages(account_id), permit) {
+                    (Some(current), _)
+                        if (current.is_fresh(revalidate)
+                            || (Arc::ptr_eq(&current.update_lock, &lock)
+                                && current
+                                    .verification
+                                    .is_verified_since(entry_epoch, revalidate)))
+                            && verified_after.is_none_or(|after| {
+                                current.verification.is_verified_after(after)
+                            }) =>
+                    {
+                        trc::event!(
+                            Cache(CacheEvent::Hit),
+                            AccountId = account_id,
+                            Collection = SyncCollection::Email.as_str(),
+                            ChangeId = current.last_change_id,
+                            Elapsed = start_time.elapsed(),
+                        );
+                        return Ok(current);
+                    }
+                    (current, Some(permit)) => break (permit, current.unwrap_or(cache)),
+                    _ => {}
+                }
+            },
+        };
+
+        // Obtain current state
+        let verification = Verification::capture(revalidate, &cache.update_lock);
+        let changes = self
+            .core
+            .storage
+            .data
+            .changes(
+                account_id,
+                SyncCollection::Email.into(),
+                Query::Since(cache.last_change_id),
+            )
+            .await
+            .caused_by(trc::location!())?;
+
+        // Regenerate cache if the change log has been truncated
+        if changes.needs_full_rebuild(cache.last_change_id) {
+            let mut cache =
+                full_cache_build(self, account_id, cache.update_lock.clone(), verification).await?;
+            if !is_resident_lock(self, account_id, &cache.update_lock)
+                && let Some(cache) = Arc::get_mut(&mut cache)
+            {
+                cache.verification = Verification::default();
+            }
+            caches.publish_messages(
+                account_id,
+                &cache,
+                Some(SwapChanges::rebuilt(
+                    cache.last_change_id,
+                    cache.emails.len(),
+                )),
+            );
+
+            trc::event!(
+                Cache(CacheEvent::Stale),
+                AccountId = account_id,
+                Collection = SyncCollection::Email.as_str(),
+                ChangeId = cache.last_change_id,
+                Total = vec![cache.emails.len(), cache.mailboxes.items.len()],
+                Elapsed = start_time.elapsed(),
+            );
+
+            return Ok(cache);
+        }
+
+        // Verify changes
+        if changes.changes.is_empty() {
+            let is_current = verification.is_current(&cache.update_lock);
+            let is_advanced = changes.to_change_id > cache.last_change_id;
+            let cache = if is_current || is_advanced {
+                let mut verified = cache.as_ref().clone();
+                if is_current && is_resident_lock(self, account_id, &verified.update_lock) {
+                    verified.verification = verification;
+                }
+                if is_advanced {
+                    verified.last_change_id = changes.to_change_id;
+                    if changes.item_change_id.is_some() {
+                        verified.refresh = Arc::new(verified.refresh.with_new_uid_next());
+                    }
+                }
+                let verified = Arc::new(verified);
+                caches.publish_messages(account_id, &verified, None);
+                verified
+            } else {
+                cache
+            };
+
+            trc::event!(
+                Cache(CacheEvent::Hit),
+                AccountId = account_id,
+                Collection = SyncCollection::Email.as_str(),
+                ChangeId = cache.last_change_id,
+                Elapsed = start_time.elapsed(),
+            );
+
+            return Ok(cache);
+        }
+
+        let change_set = ChangeSet::classify(changes);
+        let base_change_id = cache.last_change_id;
+        let mut cache = change_set.apply(self, account_id, cache.as_ref()).await?;
+        if is_resident_lock(self, account_id, &cache.update_lock) {
+            cache.verification = verification;
+        }
+
+        let cache = Arc::new(cache);
+        caches.publish_messages(
+            account_id,
+            &cache,
+            Some(SwapChanges::applied(
+                change_set.items.len(),
+                base_change_id,
+                cache.last_change_id,
+                cache.emails.len(),
+            )),
+        );
+
+        trc::event!(
+            Cache(CacheEvent::Update),
+            AccountId = account_id,
+            Collection = SyncCollection::Email.as_str(),
+            ChangeId = cache.last_change_id,
+            Details = vec![change_set.items.len(), change_set.containers.len()],
+            Total = vec![cache.emails.len(), cache.mailboxes.items.len()],
+            Elapsed = start_time.elapsed(),
+        );
+
+        Ok(cache)
+    }
+
     async fn get_resident_messages(
         &self,
         account_id: u32,
@@ -63,6 +256,128 @@ impl MessageCacheFetch for Server {
             None => Ok(None),
         }
     }
+
+    fn apply_keyword_writes(
+        &self,
+        account_id: u32,
+        cache: &Arc<MessageStoreCache>,
+        writes: &KeywordWrites,
+        assigned_ids: &AssignedIds,
+    ) -> bool {
+        let start_time = Instant::now();
+        let change_ids = assigned_ids
+            .change_ids(account_id, SyncCollection::Email)
+            .collect::<Vec<_>>();
+        let (Some(&last_change_id), Some(last_write)) = (change_ids.last(), writes.writes().last())
+        else {
+            return false;
+        };
+        if last_write.commit_point as usize + 1 != change_ids.len()
+            || !change_ids
+                .iter()
+                .copied()
+                .eq(cache.last_change_id + 1..=last_change_id)
+        {
+            return false;
+        }
+
+        let caches = &self.inner.cache;
+        let Some(_permit) = cache.update_lock.try_update() else {
+            return false;
+        };
+        if !caches
+            .peek_messages(account_id)
+            .is_some_and(|resident| Arc::ptr_eq(&resident, cache))
+        {
+            return false;
+        }
+
+        let mut patches = Vec::with_capacity(writes.writes().len());
+        for write in writes.writes() {
+            let Some(message) = cache
+                .emails
+                .at(write.position)
+                .filter(|message| message.document_id() == write.document_id)
+            else {
+                return false;
+            };
+            if message.keywords() != write.keywords {
+                let Some(&change_id) = change_ids.get(write.commit_point as usize) else {
+                    return false;
+                };
+                patches.push((
+                    write.position,
+                    MessageCache::new(
+                        write.document_id,
+                        message.mailboxes().iter().copied().collect(),
+                        write.keywords,
+                        message.thread_id(),
+                        change_id,
+                        message.size(),
+                        message.received_at(),
+                        message.sent_at(),
+                    ),
+                ));
+            }
+        }
+
+        let refresh = if writes.writes().len() <= MAX_DELTA_IDS {
+            let mut view_ids = writes
+                .writes()
+                .iter()
+                .map(|write| write.document_id)
+                .collect::<Vec<_>>();
+            view_ids.sort_unstable();
+            view_ids.dedup();
+            ItemDelta::new(cache.emails.change_id, last_change_id, &view_ids)
+                .map(|delta| cache.refresh.advance(delta))
+        } else {
+            None
+        }
+        .unwrap_or_default();
+
+        let emails = cache
+            .emails
+            .patch(last_change_id, &patches, cache.emails.shared_keywords());
+        let mailboxes = if writes.mailboxes_changed() {
+            let mut mailboxes = cache.mailboxes.as_ref().clone();
+            mailboxes.change_id = last_change_id;
+            Arc::new(mailboxes)
+        } else {
+            cache.mailboxes.clone()
+        };
+        let updated = Arc::new(MessageStoreCache {
+            size: emails.size + mailboxes.size,
+            emails: Arc::new(emails),
+            mailboxes,
+            update_lock: cache.update_lock.clone(),
+            refresh: Arc::new(refresh),
+            last_change_id,
+            verification: Verification::default(),
+        });
+        caches.publish_messages(
+            account_id,
+            &updated,
+            Some(SwapChanges::applied(
+                writes.writes().len(),
+                cache.last_change_id,
+                last_change_id,
+                updated.emails.len(),
+            )),
+        );
+
+        trc::event!(
+            Cache(CacheEvent::Update),
+            AccountId = account_id,
+            Collection = SyncCollection::Email.as_str(),
+            ChangeId = last_change_id,
+            Details = vec![writes.writes().len(), 0],
+            Total = vec![updated.emails.len(), updated.mailboxes.items.len()],
+            Elapsed = start_time.elapsed(),
+        );
+
+        true
+    }
 }
 
 async fn revalidate_messages(
@@ -70,12 +385,9 @@ async fn revalidate_messages(
     account_id: u32,
     cache: Arc<MessageStoreCache>,
 ) -> trc::Result<Arc<MessageStoreCache>> {
-    let caches = &server.inner.cache;
-
     // Serve the snapshot without revalidating while it is within the freshness window
     let start_time = Instant::now();
-    let revalidate = &caches.revalidate;
-    let served = |cache: Arc<MessageStoreCache>| {
+    if cache.is_fresh(&server.inner.cache.revalidate) {
         trc::event!(
             Cache(CacheEvent::Hit),
             AccountId = account_id,
@@ -83,145 +395,11 @@ async fn revalidate_messages(
             ChangeId = cache.last_change_id,
             Elapsed = start_time.elapsed(),
         );
-        Ok(cache)
-    };
-    if cache.is_fresh(revalidate) {
-        return served(cache);
+        return Ok(cache);
     }
-
-    let lock = cache.update_lock.clone();
-    let entry_epoch = lock.epoch();
-    let (_permit, cache) = match lock.try_update() {
-        Some(permit) => (permit, cache),
-        None => loop {
-            let released = lock.released();
-            let permit = lock.try_update();
-            if permit.is_none() {
-                released.await;
-            }
-            match (caches.peek_messages(account_id), permit) {
-                (Some(current), _)
-                    if current.is_fresh(revalidate)
-                        || (Arc::ptr_eq(&current.update_lock, &lock)
-                            && current
-                                .verification
-                                .is_verified_since(entry_epoch, revalidate)) =>
-                {
-                    return served(current);
-                }
-                (current, Some(permit)) => break (permit, current.unwrap_or(cache)),
-                _ => {}
-            }
-        },
-    };
-
-    // Obtain current state
-    let verification = Verification::capture(revalidate, &cache.update_lock);
-    let changes = server
-        .core
-        .storage
-        .data
-        .changes(
-            account_id,
-            SyncCollection::Email.into(),
-            Query::Since(cache.last_change_id),
-        )
+    server
+        .refresh_messages(account_id, cache, start_time, None)
         .await
-        .caused_by(trc::location!())?;
-
-    // Regenerate cache if the change log has been truncated
-    if changes.needs_full_rebuild(cache.last_change_id) {
-        let mut cache =
-            full_cache_build(server, account_id, cache.update_lock.clone(), verification).await?;
-        if !is_resident_lock(server, account_id, &cache.update_lock)
-            && let Some(cache) = Arc::get_mut(&mut cache)
-        {
-            cache.verification = Verification::default();
-        }
-        caches.publish_messages(
-            account_id,
-            &cache,
-            Some(SwapChanges::rebuilt(
-                cache.last_change_id,
-                cache.emails.len(),
-            )),
-        );
-
-        trc::event!(
-            Cache(CacheEvent::Stale),
-            AccountId = account_id,
-            Collection = SyncCollection::Email.as_str(),
-            ChangeId = cache.last_change_id,
-            Total = vec![cache.emails.len(), cache.mailboxes.items.len()],
-            Elapsed = start_time.elapsed(),
-        );
-
-        return Ok(cache);
-    }
-
-    // Verify changes
-    if changes.changes.is_empty() {
-        let is_current = verification.is_current(&cache.update_lock);
-        let is_advanced = changes.to_change_id > cache.last_change_id;
-        let cache = if is_current || is_advanced {
-            let mut verified = cache.as_ref().clone();
-            if is_current && is_resident_lock(server, account_id, &verified.update_lock) {
-                verified.verification = verification;
-            }
-            if is_advanced {
-                verified.last_change_id = changes.to_change_id;
-                if changes.item_change_id.is_some() {
-                    verified.refresh = Arc::new(verified.refresh.with_new_uid_next());
-                }
-            }
-            let verified = Arc::new(verified);
-            caches.publish_messages(account_id, &verified, None);
-            verified
-        } else {
-            cache
-        };
-
-        trc::event!(
-            Cache(CacheEvent::Hit),
-            AccountId = account_id,
-            Collection = SyncCollection::Email.as_str(),
-            ChangeId = cache.last_change_id,
-            Elapsed = start_time.elapsed(),
-        );
-
-        return Ok(cache);
-    }
-
-    let change_set = ChangeSet::classify(changes);
-    let base_change_id = cache.last_change_id;
-    let mut cache = change_set.apply(server, account_id, cache.as_ref()).await?;
-    if is_resident_lock(server, account_id, &cache.update_lock) {
-        cache.verification = verification;
-    }
-
-    let cache = Arc::new(cache);
-    caches.publish_messages(
-        account_id,
-        &cache,
-        Some(SwapChanges::applied(
-            change_set.items.len(),
-            base_change_id,
-            cache.last_change_id,
-            cache.emails.len(),
-        )),
-    );
-
-    trc::event!(
-        Cache(CacheEvent::Update),
-        AccountId = account_id,
-        Collection = SyncCollection::Email.as_str(),
-        ChangeId = cache.last_change_id,
-        Details = vec![change_set.items.len(), change_set.containers.len()],
-        Total = vec![cache.emails.len(), cache.mailboxes.items.len()],
-        Elapsed = start_time.elapsed(),
-    );
-
-    Ok(cache)
 }
 
 struct ChangeSet {
@@ -461,14 +639,13 @@ async fn restore_swapped_cache(server: &Server, account_id: u32) -> Option<Arc<M
     })?;
 
     let snapshot_change_id = emails.change_id;
-    let mut mailboxes = full_mailbox_cache_build(server, account_id)
+    let mailboxes = full_mailbox_cache_build(server, account_id, snapshot_change_id)
         .await
         .caused_by(trc::location!())
         .inspect_err(|err| {
             trc::error!(err.clone());
         })
         .ok()?;
-    mailboxes.change_id = snapshot_change_id;
 
     let size = emails.size + mailboxes.size;
     let cache = MessageStoreCache {
@@ -523,11 +700,11 @@ async fn build_full_cache(
         .await
         .caused_by(trc::location!())?
         .unwrap_or_default();
+    let mailboxes = full_mailbox_cache_build(server, account_id, last_change_id).await?;
+    let last_change_id = mailboxes.change_id;
     let mut emails = full_email_cache_build(server, account_id).await?;
-    let mut mailboxes = full_mailbox_cache_build(server, account_id).await?;
     let size = emails.size + mailboxes.size;
     emails.change_id = last_change_id;
-    mailboxes.change_id = last_change_id;
 
     Ok(Arc::new(MessageStoreCache {
         update_lock,

@@ -1,0 +1,31 @@
+{
+  "direction": "reverse",
+  "objects": [
+    {
+      "key": "x:DataStore",
+      "value": {
+        "@type": "FoundationDb",
+        "cluster": {
+          "@type": "File",
+          "path": "/etc/foundationdb/fdb.cluster"
+        },
+        "protocol": "Negotiate",
+        "transactionTimeout": 5000
+      }
+    },
+    {
+      "key": "x:BlobStore",
+      "value": {
+        "@type": "FoundationDb",
+        "cluster": {
+          "@type": "Manual",
+          "description": "stalwart",
+          "id": "abc123",
+          "coordinators": {
+            "10.0.0.1:4500": true
+          }
+        }
+      }
+    }
+  ]
+}

@@ -35,16 +35,20 @@ impl<'x> Context<'x> {
         };
         if self.num_redirects >= self.runtime.max_redirects
             || self.num_out_messages >= self.runtime.max_out_messages
-            || self
-                .root_headers()
-                .filter(|h| h.is_named(&HeaderName::Received))
-                .count()
-                >= self.runtime.max_received_headers
+            || (!redirect.list
+                && (address.eq_ignore_ascii_case(self.user_address.as_ref())
+                    || address.eq_ignore_ascii_case(self.reply_address.as_ref())))
         {
             return Ok(());
         }
 
-        if !redirect.list && address.eq_ignore_ascii_case(self.user_address.as_ref()) {
+        if self
+            .root_headers()
+            .filter(|h| h.is_named(&HeaderName::Received))
+            .count()
+            >= self.runtime.max_received_headers
+        {
+            self.hop_limited = true;
             return Ok(());
         }
 
@@ -161,6 +165,10 @@ pub(crate) fn sanitize_address(addr: &str) -> Option<String> {
 
     for ch in addr.chars() {
         match ch {
+            _ if ch.is_ascii_control() && (in_quote || !ch.is_ascii_whitespace()) => {
+                return None;
+            }
+            '\"' if has_at => return None,
             '\"' => {
                 if !in_quote {
                     in_quote = true;
@@ -201,3 +209,8 @@ pub(crate) fn sanitize_address(addr: &str) -> Option<String> {
         None
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/sieve/src/runtime/actions/action_redirect/tests.rs"]
+mod tests;

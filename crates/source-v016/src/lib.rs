@@ -14,6 +14,3 @@ pub mod testkit;
 pub use adapter::{DEFAULT_REFRESH, PathRewrite, SourceConfig, V016Source, trc_error};
 pub use open::{OpenError, SCHEMA_VERSION, SourceScope, StoreSchema, open_data_store};
 pub use self_check::{ARCHIVED_ALIGNMENT, SelfCheckError, SelfCheckStage, self_check};
-
-#[cfg(feature = "foundation")]
-pub use open::use_external_foundationdb_network;

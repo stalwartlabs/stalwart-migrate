@@ -25,6 +25,8 @@ use store::{
         key::DeserializeBigEndian,
     },
 };
+#[cfg(feature = "enterprise")]
+use store::{RegistryStore, registry::bootstrap::Bootstrap};
 use types::id::Id;
 
 use super::{
@@ -56,7 +58,44 @@ pub(super) fn rewrite_blob_store(
             store.path = rewrite(&store.path);
             structs::BlobStore::FileSystem(store)
         }
+        #[cfg(feature = "enterprise")]
+        (structs::BlobStore::Sharded(mut store), Some(rewrite)) => {
+            store.stores = store
+                .stores
+                .into_iter()
+                .map(|shard| rewrite_base(shard, rewrite))
+                .collect();
+            structs::BlobStore::Sharded(store)
+        }
+        #[cfg(feature = "enterprise")]
+        (structs::BlobStore::Mirrored(mut store), Some(rewrite)) => {
+            store.primary = rewrite_base(store.primary, rewrite);
+            store.secondary = rewrite_base(store.secondary, rewrite);
+            structs::BlobStore::Mirrored(store)
+        }
         (other, _) => other,
+    }
+}
+
+#[cfg(feature = "enterprise")]
+fn rewrite_base(
+    base: structs::BlobStoreBase,
+    rewrite: &(dyn Fn(&str) -> String + Send + Sync),
+) -> structs::BlobStoreBase {
+    match base {
+        structs::BlobStoreBase::FileSystem(mut store) => {
+            store.path = rewrite(&store.path);
+            structs::BlobStoreBase::FileSystem(store)
+        }
+        other => other,
+    }
+}
+
+#[cfg(feature = "enterprise")]
+fn base_path(base: &structs::BlobStoreBase) -> Option<String> {
+    match base {
+        structs::BlobStoreBase::FileSystem(store) => Some(store.path.clone()),
+        _ => None,
     }
 }
 
@@ -64,13 +103,11 @@ pub(super) fn file_system_paths(config: &structs::BlobStore) -> Vec<String> {
     match config {
         structs::BlobStore::FileSystem(store) => vec![store.path.clone()],
         #[cfg(feature = "enterprise")]
-        structs::BlobStore::Sharded(store) => store
-            .stores
-            .iter()
-            .filter_map(|shard| match shard {
-                structs::BlobStoreBase::FileSystem(store) => Some(store.path.clone()),
-                _ => None,
-            })
+        structs::BlobStore::Sharded(store) => store.stores.iter().filter_map(base_path).collect(),
+        #[cfg(feature = "enterprise")]
+        structs::BlobStore::Mirrored(store) => [&store.primary, &store.secondary]
+            .into_iter()
+            .filter_map(base_path)
             .collect(),
         _ => Vec::new(),
     }
@@ -114,7 +151,13 @@ pub(super) async fn open_blob_store(
             .map(BlobStore::Store),
         #[cfg(feature = "enterprise")]
         structs::BlobStore::Sharded(store) => {
-            store::backend::composite::sharded_blob::ShardedBlob::open(store).await
+            let mut bp = Bootstrap::new_uninitialized(RegistryStore::read_only(data.clone()));
+            store::backend::composite::sharded_blob::ShardedBlob::open(store, &mut bp).await
+        }
+        #[cfg(feature = "enterprise")]
+        structs::BlobStore::Mirrored(store) => {
+            let mut bp = Bootstrap::new_uninitialized(RegistryStore::read_only(data.clone()));
+            store::backend::composite::mirrored_blob::MirroredBlob::open(store, &mut bp).await
         }
         _ => Err("this binary was not compiled with the configured v1 blob store backend".into()),
     };

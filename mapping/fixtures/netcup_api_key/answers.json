@@ -1,0 +1,9 @@
+{
+  "instance": {
+    "netcup_api_key": {
+      "x:DnsServer/b": {
+        "api_key": "clouddns-key"
+      }
+    }
+  }
+}

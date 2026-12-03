@@ -199,3 +199,49 @@ pub struct FileNodeRecord {
     pub dead_properties: DeadPropertyRecord,
     pub acls: Vec<AclRecord>,
 }
+
+pub const APPLE_ICAL_NAMESPACE: &str = "http://apple.com/ns/ical/";
+const XMLNS_ATTR: &str = "xmlns=\"";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppleCalendarProperty {
+    Color,
+    Order,
+}
+
+impl AppleCalendarProperty {
+    pub fn parse(name: &str, attrs: Option<&str>) -> Option<Self> {
+        let property = hashify::map!(name.as_bytes(), AppleCalendarProperty,
+            "calendar-color" => AppleCalendarProperty::Color,
+            "calendar-order" => AppleCalendarProperty::Order,
+        )
+        .copied()?;
+        let namespace = attrs?
+            .split_once(XMLNS_ATTR)
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(namespace, _)| namespace)?;
+        (namespace == APPLE_ICAL_NAMESPACE).then_some(property)
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            AppleCalendarProperty::Color => "calendar-color",
+            AppleCalendarProperty::Order => "calendar-order",
+        }
+    }
+
+    pub fn label(self) -> String {
+        format!("{{{APPLE_ICAL_NAMESPACE}}}{}", self.name())
+    }
+
+    pub fn element(self, text: &str) -> [DeadPropertyTag; 3] {
+        [
+            DeadPropertyTag::ElementStart {
+                name: self.name().into(),
+                attrs: Some(format!("{XMLNS_ATTR}{APPLE_ICAL_NAMESPACE}\"").into_boxed_str()),
+            },
+            DeadPropertyTag::Text(text.into()),
+            DeadPropertyTag::ElementEnd,
+        ]
+    }
+}

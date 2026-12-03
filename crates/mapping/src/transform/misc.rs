@@ -296,6 +296,18 @@ pub(super) fn dmarc_envelope_from(
     }
 }
 
+pub(super) fn dmarc_envelope_from_reverse(
+    src: &mut Map<String, Value>,
+    out: &mut Map<String, Value>,
+) -> Flow {
+    if src.get("envelopeFrom").and_then(Value::as_str) == Some("")
+        && let Some(value) = src.remove("envelopeFrom")
+    {
+        out.insert("envelopeFrom".into(), value);
+    }
+    Flow::Keep
+}
+
 pub(super) fn acme_description(
     w: &mut Walker,
     src: &mut Map<String, Value>,

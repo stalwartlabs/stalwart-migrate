@@ -106,6 +106,8 @@ impl BlobStore {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             BlobStore::Sharded(store) => store.get_blob(key, range).await,
+            #[cfg(feature = "enterprise")]
+            BlobStore::Mirrored(store) => Box::pin(store.get_blob(key)).await,
             // SPDX-SnippetEnd
         }
     }
@@ -126,10 +128,19 @@ impl BlobStore {
                 .replace_blob(key, &data)
                 .await
                 .caused_by(trc::location!()),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            BlobStore::Mirrored(store) => Box::pin(store.replace_blob(key, data))
+                .await
+                .caused_by(trc::location!()),
+            // SPDX-SnippetEnd
             store => store.write_blob(key, Ok(data)).await,
         }
     }
 
+    #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
     fn shard_for(&self, key: &[u8]) -> &BlobStore {
         match self {
             // SPDX-SnippetBegin
@@ -152,7 +163,23 @@ impl BlobStore {
 
         let start_time = Instant::now();
         let size = data.len();
-        let result = match &self {
+        let result = self
+            .put_raw_blob(key, data)
+            .await
+            .caused_by(trc::location!());
+
+        trc::event!(
+            Store(StoreEvent::BlobWrite),
+            Key = key,
+            Elapsed = start_time.elapsed(),
+            Size = size,
+        );
+
+        result
+    }
+
+    pub(crate) async fn put_raw_blob(&self, key: &[u8], data: Vec<u8>) -> trc::Result<()> {
+        match self {
             BlobStore::Store(store) => match store {
                 #[cfg(feature = "sqlite")]
                 Store::SQLite(store) => store.put_blob(key, data).await,
@@ -183,18 +210,10 @@ impl BlobStore {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             BlobStore::Sharded(store) => store.put_blob(key, data).await,
+            #[cfg(feature = "enterprise")]
+            BlobStore::Mirrored(store) => Box::pin(store.put_blob(key, data)).await,
             // SPDX-SnippetEnd
         }
-        .caused_by(trc::location!());
-
-        trc::event!(
-            Store(StoreEvent::BlobWrite),
-            Key = key,
-            Elapsed = start_time.elapsed(),
-            Size = size,
-        );
-
-        result
     }
 
     pub async fn delete_blob(&self, key: &[u8]) -> trc::Result<bool> {
@@ -202,7 +221,19 @@ impl BlobStore {
         crate::dispatch::StoreOps::count_blob_delete();
 
         let start_time = Instant::now();
-        let result = match &self {
+        let result = self.delete_raw_blob(key).await.caused_by(trc::location!());
+
+        trc::event!(
+            Store(StoreEvent::BlobWrite),
+            Key = key,
+            Elapsed = start_time.elapsed(),
+        );
+
+        result
+    }
+
+    pub(crate) async fn delete_raw_blob(&self, key: &[u8]) -> trc::Result<bool> {
+        match self {
             BlobStore::Store(store) => match store {
                 #[cfg(feature = "sqlite")]
                 Store::SQLite(store) => store.delete_blob(key).await,
@@ -233,17 +264,10 @@ impl BlobStore {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             BlobStore::Sharded(store) => store.delete_blob(key).await,
+            #[cfg(feature = "enterprise")]
+            BlobStore::Mirrored(store) => Box::pin(store.delete_blob(key)).await,
             // SPDX-SnippetEnd
         }
-        .caused_by(trc::location!());
-
-        trc::event!(
-            Store(StoreEvent::BlobWrite),
-            Key = key,
-            Elapsed = start_time.elapsed(),
-        );
-
-        result
     }
 
     pub async fn delete_blobs(&self, keys: &[&[u8]]) -> trc::Result<()> {
@@ -259,6 +283,8 @@ impl BlobStore {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             BlobStore::Sharded(store) => store.delete_blobs(keys).await,
+            #[cfg(feature = "enterprise")]
+            BlobStore::Mirrored(store) => Box::pin(store.delete_blobs(keys)).await,
             // SPDX-SnippetEnd
             _ => {
                 for key in keys {

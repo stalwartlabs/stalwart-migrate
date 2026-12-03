@@ -1,0 +1,76 @@
+{
+  "aborted": false,
+  "changes": [
+    {
+      "change": "dropped",
+      "key": "x:MtaRoute/c",
+      "level": "warning",
+      "path": "authUsername",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "transformed",
+      "key": "x:MtaRoute/b",
+      "level": "info",
+      "path": "auth"
+    }
+  ],
+  "deferred": [],
+  "dropped": [],
+  "objects": [
+    {
+      "key": "x:MtaRoute/b",
+      "source": "x:MtaRoute/b",
+      "value": {
+        "@type": "Relay",
+        "allowInvalidCerts": false,
+        "auth": {
+          "@type": "Basic",
+          "secret": {
+            "@type": "Value",
+            "secret": "hunter2"
+          },
+          "username": "relay@example.org"
+        },
+        "host": "smtp.example.org",
+        "implicitTls": false,
+        "name": "smarthost",
+        "port": 587,
+        "protocol": "smtp"
+      }
+    },
+    {
+      "key": "x:MtaRoute/c",
+      "source": "x:MtaRoute/c",
+      "value": {
+        "@type": "Relay",
+        "allowInvalidCerts": false,
+        "auth": {
+          "@type": "None"
+        },
+        "host": "smtp2.example.org",
+        "implicitTls": false,
+        "name": "partial",
+        "port": 25,
+        "protocol": "smtp"
+      }
+    },
+    {
+      "key": "x:MtaRoute/d",
+      "source": "x:MtaRoute/d",
+      "value": {
+        "@type": "Relay",
+        "allowInvalidCerts": false,
+        "auth": {
+          "@type": "None"
+        },
+        "host": "smtp3.example.org",
+        "implicitTls": false,
+        "name": "open",
+        "port": 25,
+        "protocol": "smtp"
+      }
+    }
+  ],
+  "questions": []
+}

@@ -1,0 +1,49 @@
+{
+  "objects": [
+    {
+      "key": "x:MtaRoute/b",
+      "value": {
+        "@type": "Relay",
+        "name": "smarthost",
+        "address": "smtp.example.org",
+        "port": 587,
+        "protocol": "smtp",
+        "implicitTls": false,
+        "allowInvalidCerts": false,
+        "authUsername": "relay@example.org",
+        "authSecret": {
+          "@type": "Value",
+          "secret": "hunter2"
+        }
+      }
+    },
+    {
+      "key": "x:MtaRoute/c",
+      "value": {
+        "@type": "Relay",
+        "name": "partial",
+        "address": "smtp2.example.org",
+        "port": 25,
+        "protocol": "smtp",
+        "implicitTls": false,
+        "allowInvalidCerts": false,
+        "authUsername": "nobody",
+        "authSecret": {
+          "@type": "None"
+        }
+      }
+    },
+    {
+      "key": "x:MtaRoute/d",
+      "value": {
+        "@type": "Relay",
+        "name": "open",
+        "address": "smtp3.example.org",
+        "port": 25,
+        "protocol": "smtp",
+        "implicitTls": false,
+        "allowInvalidCerts": false
+      }
+    }
+  ]
+}

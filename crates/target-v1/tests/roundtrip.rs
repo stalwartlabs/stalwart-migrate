@@ -584,7 +584,6 @@ async fn groupware_round_trip() {
         preferences: vec![CalendarPreferencesRecord {
             account_id: ACCOUNT_ID,
             name: "Work".into(),
-            color: Some("#ff0000".into()),
             time_zone: TimeZoneRecord::Iana("Europe/Madrid".into()),
             ..Default::default()
         }],
@@ -594,6 +593,12 @@ async fn groupware_round_trip() {
                 attrs: Some("xmlns=\"http://apple.com/ns/ical/\"".into()),
             },
             DeadPropertyTag::Text("#FF0000FF".into()),
+            DeadPropertyTag::ElementEnd,
+            DeadPropertyTag::ElementStart {
+                name: "calendar-order".into(),
+                attrs: Some("xmlns=\"http://apple.com/ns/ical/\"".into()),
+            },
+            DeadPropertyTag::Text("7".into()),
             DeadPropertyTag::ElementEnd,
             DeadPropertyTag::ElementStart {
                 name: "notes".into(),
@@ -615,7 +620,18 @@ async fn groupware_round_trip() {
         .upsert(ACCOUNT_ID, &calendars, WriteMode::Create)
         .await
         .expect("calendars");
-    assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+    assert_eq!(
+        outcome
+            .issues
+            .iter()
+            .filter(|issue| issue.severity == model::Severity::Info
+                && issue.explains == Some(model::Explanation::AppleCalendar(ACCOUNT_ID)))
+            .count(),
+        2,
+        "{:?}",
+        outcome.issues
+    );
+    assert_eq!(outcome.issues.len(), 2, "{:?}", outcome.issues);
 
     let events = RecordBatch::CalendarEvent(vec![CalendarEventRecord {
         document_id: 6,
@@ -765,6 +781,7 @@ async fn groupware_round_trip() {
         (1_600_000_000, 1_650_000_000)
     );
     assert_eq!(calendar.preferences[0].color.as_deref(), Some("#ff0000"));
+    assert_eq!(calendar.preferences[0].sort_order, 7);
     assert_ne!(
         calendar.presence, 0,
         "dead properties set the presence bits"
@@ -777,14 +794,16 @@ async fn groupware_round_trip() {
         .expect("calendar metadata container");
     let view = container.view();
     let builder = types::metadata::MetadataBuilder::from_view(&view);
-    assert!(
-        builder
-            .dav(&types::metadata::XmlName::borrowed(
-                Some("http://apple.com/ns/ical/"),
-                "calendar-color"
-            ))
-            .is_some()
-    );
+    for apple in ["calendar-color", "calendar-order"] {
+        assert!(
+            builder
+                .dav(&types::metadata::XmlName::borrowed(
+                    Some("http://apple.com/ns/ical/"),
+                    apple
+                ))
+                .is_none()
+        );
+    }
     assert!(
         builder
             .dav(&types::metadata::XmlName::borrowed(

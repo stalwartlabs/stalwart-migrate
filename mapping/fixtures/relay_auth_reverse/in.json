@@ -1,0 +1,44 @@
+{
+  "direction": "reverse",
+  "objects": [
+    {
+      "key": "x:MtaRoute/b",
+      "value": {
+        "@type": "Relay",
+        "name": "smarthost",
+        "host": "smtp.example.org",
+        "port": 587,
+        "protocol": "smtp",
+        "implicitTls": false,
+        "allowInvalidCerts": false,
+        "auth": {
+          "@type": "Basic",
+          "username": "relay@example.org",
+          "secret": {
+            "@type": "Value",
+            "secret": "hunter2"
+          }
+        }
+      }
+    },
+    {
+      "key": "x:MtaRoute/c",
+      "value": {
+        "@type": "Relay",
+        "name": "oauth",
+        "host": "smtp.office365.com",
+        "port": 587,
+        "protocol": "smtp",
+        "implicitTls": false,
+        "allowInvalidCerts": false,
+        "auth": {
+          "@type": "OAuthToken",
+          "token": {
+            "@type": "Value",
+            "secret": "token"
+          }
+        }
+      }
+    }
+  ]
+}

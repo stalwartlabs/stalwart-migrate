@@ -13,6 +13,8 @@ use services::task_manager::tasks::maintenance::recalculate_quota;
 use services::task_manager::tasks::maintenance::recalculate_tenant_quota;
 #[cfg(feature = "enterprise")]
 use store::registry::RegistryQuery;
+#[cfg(feature = "enterprise")]
+use store::roaring::RoaringBitmap as TenantIds;
 use store::{
     IterateParams, Key, Subspace, U32_LEN, ValueKey,
     write::{
@@ -201,7 +203,7 @@ impl V1Target {
         #[cfg(feature = "enterprise")]
         for tenant_id in server
             .registry()
-            .query::<RoaringBitmap>(RegistryQuery::new(ObjectType::Tenant))
+            .query::<TenantIds>(RegistryQuery::new(ObjectType::Tenant))
             .await
             .map_err(trc_error)?
         {

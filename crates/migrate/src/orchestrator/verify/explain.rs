@@ -22,6 +22,9 @@ impl Scope {
         let accepted = row.severity == Severity::Error
             && self.accepted.is_some_and(|accepted| row.run_id <= accepted);
         match (row.severity, &row.explains) {
+            (Severity::Info, Some(explanation @ Explanation::AppleCalendar(_))) => {
+                Some(explanation.clone())
+            }
             (Severity::Info | Severity::Verify, _) => None,
             (Severity::Error, Some(_)) | (_, Some(Explanation::LogRow(..))) if !accepted => None,
             (_, Some(explanation)) => Some(explanation.clone()),

@@ -255,6 +255,12 @@
     },
     {
       "change": "default_inherited",
+      "key": "x:SieveUserInterpreter",
+      "level": "info",
+      "path": "maxScriptSize"
+    },
+    {
+      "change": "default_inherited",
       "key": "x:SpfReportSettings",
       "level": "info",
       "path": "fromAddress"
@@ -504,6 +510,12 @@
       "key": "x:MtaOutboundStrategy",
       "level": "warning",
       "path": "route"
+    },
+    {
+      "change": "transformed",
+      "key": "x:MtaRoute/b",
+      "level": "info",
+      "path": "auth"
     },
     {
       "change": "transformed",
@@ -1141,7 +1153,7 @@
       "source": "x:DataRetention",
       "value": {
         "archiveDeletedAccountsFor": null,
-        "archiveDeletedItemsFor": null,
+        "archiveDeletedEmailsFor": null,
         "blobCleanupSchedule": {
           "@type": "Daily",
           "hour": 4,
@@ -1912,11 +1924,14 @@
       "value": {
         "@type": "Relay",
         "allowInvalidCerts": false,
-        "authSecret": {
-          "@type": "Value",
-          "secret": "s5"
+        "auth": {
+          "@type": "Basic",
+          "secret": {
+            "@type": "Value",
+            "secret": "s5"
+          },
+          "username": "s6"
         },
-        "authUsername": "s6",
         "host": "s3",
         "name": "s1",
         "protocol": "smtp"
@@ -2388,7 +2403,6 @@
         "maxNestedIncludes": 3,
         "maxOutMessages": 5,
         "maxScriptNameLength": 512,
-        "maxScriptSize": 102400,
         "maxScripts": 100,
         "maxStringLength": 5,
         "maxVarNameLength": 1,

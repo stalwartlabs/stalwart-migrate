@@ -9,7 +9,7 @@ use ahash::AHashMap;
 use whatlang::{Lang, Script, detect, detect_script};
 
 pub const MIN_LANGUAGE_SCORE: f64 = 0.6;
-pub const MAX_LANGUAGE_SAMPLE: usize = 64 << 10;
+pub const MAX_LANGUAGE_SAMPLE: usize = 4 << 10;
 const SAMPLE_WINDOWS: usize = 3;
 const SAMPLE_WINDOW: usize = MAX_LANGUAGE_SAMPLE / SAMPLE_WINDOWS;
 

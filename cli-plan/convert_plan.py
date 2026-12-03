@@ -99,6 +99,7 @@ PROMPT_IDS = [
     "blob_store", "edition", "categories", "oidc_directory", "oidc_token_lifetimes", "oauth_registration", "counter_read",
     "http_forwarded", "spam_ai", "ai_model_provider", "dns_sig0", "azure_auth", "in_memory_cluster",
     "enterprise_on_oss", "new_permissions", "encryption_at_rest", "oauth_client_scopes", "changed_defaults",
+    "netcup_api_key",
 ]
 
 
@@ -1479,6 +1480,42 @@ def t_azure_auth_forward(w, src, out):
     return KEEP
 
 
+def t_fdb_cluster(w, src, out):
+    path = optional_string(src.pop("clusterFile", None))
+    if path is not None:
+        w.transformed("fdb_cluster", "cluster", "cluster file mapped to File")
+    out["cluster"] = {TYPE_KEY: "File", "path": path}
+    return KEEP
+
+
+def t_relay_auth(w, src, out):
+    username = src.pop("authUsername", None)
+    secret = src.pop("authSecret", None)
+    name = optional_string(username)
+    has_secret = is_set_secret(secret)
+    if name is not None and has_secret:
+        w.transformed("relay_auth", "auth", "username and secret mapped to Basic")
+        auth = {TYPE_KEY: "Basic", "username": name, "secret": secret}
+    else:
+        if name is not None:
+            w.dropped("authUsername", DROP_NO_EQUIVALENT, username)
+        elif has_secret:
+            w.dropped("authSecret", DROP_NO_EQUIVALENT, secret)
+        auth = {TYPE_KEY: "None"}
+    out["auth"] = auth
+    return KEEP
+
+
+def t_netcup_api_key(w, src, out):
+    for name in ("apiKey", "customerNumber", "password"):
+        if name in src:
+            w.dropped(name, DROP_NO_EQUIVALENT, src.pop(name))
+    answer = w.ask("netcup_api_key", w.prompt_defaults("netcup_api_key"), context_of(src, ["description"]))
+    out["apiKey"] = {TYPE_KEY: "Value", "secret": answer_str(answer, "api_key") or ""}
+    w.transformed("netcup_api_key", "apiKey", "CloudDNS API key set as answered")
+    return KEEP
+
+
 def t_s3_session_token(w, src, out):
     has_session = "sessionToken" in src
     has_security = "securityToken" in src
@@ -1755,6 +1792,7 @@ PERMISSION_PROPERTIES = ["disabledPermissions", "enabledPermissions", "permissio
 SIGN_IN = "authenticate"
 ROLE_OBJECT = "x:Role"
 AUTHENTICATION_OBJECT = "x:Authentication"
+WITHDRAWN = [("fetchAnyBlob", "tenant")]
 ROLE_KINDS = [
     ("user", "defaultUserRoleIds", "User"),
     ("group", "defaultGroupRoleIds", "Group"),
@@ -1770,13 +1808,14 @@ ROLE_EXACT = {
     "unlimitedUploads": {"superuser"},
     "liveMetrics": {"superuser"},
     "liveTracing": {"superuser"},
-    "fetchAnyBlob": {"superuser", "tenant"},
+    "fetchAnyBlob": {"superuser"},
     "liveDeliveryTest": {"superuser", "tenant"},
     "sysSymmetricKeyDestroy": set(),
 }
 MEMBER_PREFIXES = ("jmap", "imap", "pop3", "calendar", "email", "dav", "sieve")
-SELF_SERVICE_PREFIXES = ("sysMaskedEmail", "sysArchivedItem", "sysAccountSettings", "sysPublicKey")
-CREDENTIAL_PREFIXES = ("sysAccountPassword", "sysApiKey", "sysAppPassword", "sysOAuthGrant")
+SELF_SERVICE_PREFIXES = ("sysMaskedEmail", "sysArchivedItem", "sysAccountSettings", "sysCalendarSettings", "sysPublicKey",
+                         "sysMailRule", "sysBlockedSender", "sysSafeSender")
+CREDENTIAL_PREFIXES = ("sysAccountPassword", "sysApiKey", "sysAppPassword", "sysPasskey", "sysOAuthGrant")
 TENANT_PREFIXES = ("sysDomain", "sysDkimSignature", "sysAcmeProvider", "sysAccount", "sysRole", "sysOAuthClient",
                    "sysMailingList", "sysExternalReport", "sysDnsServer", "sysQueuedMessage")
 
@@ -1896,6 +1935,10 @@ def complete_default_role(w, members, disabled, added):
             if kind in role_kinds_of(permission) and is_new(permission):
                 grant_permission(w, members, disabled, permission, added)
         report_granted(w, f"completed with the v1 {label} role defaults", added)
+        for permission, withdrawn_from in WITHDRAWN:
+            if kind == withdrawn_from and not (role_kinds_of(permission) & kinds) and members.pop(permission, None) is not None:
+                added.append(permission)
+        report_granted(w, f"removed what the v1 {label} role default no longer holds", added)
     return completed
 
 
@@ -2120,6 +2163,9 @@ TRANSFORMS = {
     "public_key_encryption": Transform("group", group=t_public_key_encryption_forward),
     "oauth_client_scopes": Transform("group", always=True, group=t_oauth_client_scopes),
     "email_compression": Transform("property", prop=t_email_compression),
+    "fdb_cluster": Transform("group", always=True, group=t_fdb_cluster),
+    "relay_auth": Transform("group", always=True, group=t_relay_auth),
+    "netcup_api_key": Transform("group", group=t_netcup_api_key),
 }
 
 

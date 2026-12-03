@@ -6,7 +6,10 @@
 
 use std::{path::Path, time::Duration};
 
-use email::identity::Identity;
+use email::{
+    identity::Identity,
+    sieve::{SieveScript, VacationResponse},
+};
 use model::{
     Changes, Collection, DeadPropertyTag, LogCollection, LogEntry, LogRange, Pointer, RecordBatch,
     RegistryId, Source, TimeZoneRecord, VanishedRecord,
@@ -17,7 +20,7 @@ use store::{
 };
 use types::{
     collection::{Collection as V016Collection, SyncCollection},
-    field::Field,
+    field::{Field, PrincipalField, SieveField},
 };
 
 use super::{SourceConfig, V016Source};
@@ -454,4 +457,121 @@ async fn canonical_registry_round_trips_through_v016_types() {
             })
             .is_err()
     );
+}
+
+async fn write_vacation(path: &Path, document_id: u32) {
+    let store = Store::build(rocks(path)).await.expect("writer");
+    commit(&store, |batch| {
+        batch
+            .with_collection(V016Collection::SieveScript)
+            .with_document(document_id)
+            .set(
+                Field::ARCHIVE,
+                archive(SieveScript {
+                    name: "vacation".into(),
+                    blob_hash: Default::default(),
+                    size: 10,
+                    vacation_response: Some(VacationResponse {
+                        subject: Some("Away".into()),
+                        ..Default::default()
+                    }),
+                }),
+            )
+            .index(SieveField::Name, b"vacation".to_vec())
+            .log_item_insert(SyncCollection::SieveScript, None)
+            .with_collection(V016Collection::Principal)
+            .with_document(0)
+            .set(
+                PrincipalField::ActiveScriptId,
+                document_id.to_be_bytes().to_vec(),
+            );
+    })
+    .await;
+}
+
+async fn delete_script(path: &Path, document_id: u32, name: Option<&str>) {
+    let store = Store::build(rocks(path)).await.expect("writer");
+    commit(&store, |batch| {
+        batch
+            .with_collection(V016Collection::SieveScript)
+            .with_document(document_id)
+            .clear(Field::ARCHIVE);
+        if let Some(name) = name {
+            batch.unindex(SieveField::Name, name.as_bytes().to_vec());
+        }
+        batch.log_item_delete(SyncCollection::SieveScript, None);
+    })
+    .await;
+}
+
+async fn sieve_ids(source: &V016Source) -> Vec<(u32, bool)> {
+    let RecordBatch::SieveScript(scripts) = source
+        .scan(ACCOUNT, Collection::SieveScript, None, 10)
+        .await
+        .expect("scan")
+        .batch
+    else {
+        panic!("sieve batch");
+    };
+    scripts
+        .iter()
+        .map(|script| (script.document_id, script.vacation.is_some()))
+        .collect()
+}
+
+// The v0.16 vacation script is exposed at the managed script slot when it is free
+#[tokio::test]
+async fn vacation_script_moves_to_the_managed_slot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    seed(dir.path()).await;
+    write_vacation(dir.path(), 3).await;
+    let source = source(dir.path()).await;
+
+    let page = source
+        .scan(ACCOUNT, Collection::SieveScript, None, 10)
+        .await
+        .expect("scan");
+    assert_eq!(page.issues.len(), 1);
+    assert_eq!(sieve_ids(&source).await, [(0, false), (3, true)]);
+    let pointers = source.pointers(ACCOUNT).await.expect("pointers");
+    assert_eq!(pointers.active_script, Pointer::Set(Some(3)));
+
+    delete_script(dir.path(), 0, None).await;
+    source.catch_up().await.expect("refresh");
+    assert_eq!(sieve_ids(&source).await, [(0, true)]);
+    let RecordBatch::SieveScript(read) = source
+        .read(ACCOUNT, Collection::SieveScript, &[0])
+        .await
+        .expect("read")
+        .batch
+    else {
+        panic!("sieve batch");
+    };
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].document_id, 0);
+    assert_eq!(read[0].name, "vacation");
+    let pointers = source.pointers(ACCOUNT).await.expect("pointers");
+    assert_eq!(pointers.active_script, Pointer::Set(Some(0)));
+    let Changes::Delta(changes) = source
+        .changes(ACCOUNT, Collection::SieveScript, 0)
+        .await
+        .expect("changes")
+    else {
+        panic!("delta");
+    };
+    assert!(changes.inserted.contains(0));
+    assert!(!changes.inserted.contains(3));
+
+    let since_vacation = source.accounts().await.expect("accounts")[0].change_counter;
+    delete_script(dir.path(), 3, Some("vacation")).await;
+    source.catch_up().await.expect("refresh");
+    let Changes::Delta(changes) = source
+        .changes(ACCOUNT, Collection::SieveScript, since_vacation)
+        .await
+        .expect("changes")
+    else {
+        panic!("delta");
+    };
+    assert!(changes.deleted.contains(3));
+    assert!(changes.deleted.contains(0));
 }

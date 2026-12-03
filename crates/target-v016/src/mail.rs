@@ -36,6 +36,8 @@ use types::{
 };
 use utils::map::{bitmap::Bitmap, vec_map::VecMap};
 
+use jmap::vacation::set::VacationResponseSet;
+
 use crate::{
     error::trc_error,
     objects::{delete_object, write_object},
@@ -292,55 +294,62 @@ impl V016Target {
         outcome: &mut WriteOutcome,
     ) -> model::Result<()> {
         for record in records {
-            let Some(mut blob) = server
-                .blob_store()
-                .get_blob(record.blob_hash.as_bytes(), 0..usize::MAX)
-                .await
-                .map_err(trc_error)?
-            else {
-                outcome.issues.push(issue(
-                    Severity::Error,
-                    IssueKind::Failed,
-                    model::Collection::SieveScript,
-                    record.document_id,
-                    format!("sieve script blob {} is missing", record.blob_hash),
-                ));
-                continue;
+            let vacation_response = record.vacation.as_ref().map(|vacation| VacationResponse {
+                from_date: vacation.from_date,
+                to_date: vacation.to_date,
+                subject: vacation.subject.clone(),
+                text_body: vacation.text_body.clone(),
+                html_body: vacation.html_body.clone(),
+            });
+            let mut script = SieveScript {
+                name: record.name.clone(),
+                blob_hash: Default::default(),
+                size: 0,
+                vacation_response,
             };
-            blob.truncate(usize::try_from(record.size).unwrap_or(usize::MAX));
-            let size = u32::try_from(blob.len()).unwrap_or(u32::MAX);
-            match server.core.sieve.untrusted_compiler.compile(&blob) {
-                Ok(compiled) => {
-                    let compiled = Archiver::new(compiled)
-                        .untrusted()
-                        .serialize()
-                        .map_err(trc_error)?;
-                    blob.extend_from_slice(&compiled);
+            let blob = if script.vacation_response.is_some() {
+                server.build_script(&mut script).map_err(trc_error)?
+            } else {
+                let Some(mut blob) = server
+                    .blob_store()
+                    .get_blob(record.blob_hash.as_bytes(), 0..usize::MAX)
+                    .await
+                    .map_err(trc_error)?
+                else {
+                    outcome.issues.push(issue(
+                        Severity::Error,
+                        IssueKind::Failed,
+                        model::Collection::SieveScript,
+                        record.document_id,
+                        format!("sieve script blob {} is missing", record.blob_hash),
+                    ));
+                    continue;
+                };
+                blob.truncate(usize::try_from(record.size).unwrap_or(usize::MAX));
+                script.size = u32::try_from(blob.len()).unwrap_or(u32::MAX);
+                match server.core.sieve.untrusted_compiler.compile(&blob) {
+                    Ok(compiled) => {
+                        let compiled = Archiver::new(compiled)
+                            .untrusted()
+                            .serialize()
+                            .map_err(trc_error)?;
+                        blob.extend_from_slice(&compiled);
+                    }
+                    Err(err) => outcome.issues.push(issue(
+                        Severity::Warning,
+                        IssueKind::Changed,
+                        model::Collection::SieveScript,
+                        record.document_id,
+                        format!("sieve script does not compile in v0.16 and fails when run: {err}"),
+                    )),
                 }
-                Err(err) => outcome.issues.push(issue(
-                    Severity::Warning,
-                    IssueKind::Changed,
-                    model::Collection::SieveScript,
-                    record.document_id,
-                    format!("sieve script does not compile in v0.16 and fails when run: {err}"),
-                )),
-            }
+                blob
+            };
             let (blob_hash, hold) = server
                 .put_temporary_blob(account_id, &blob, SIEVE_HOLD_SECONDS)
                 .await
                 .map_err(trc_error)?;
-            let script = SieveScript {
-                name: record.name.clone(),
-                blob_hash,
-                size,
-                vacation_response: record.vacation.as_ref().map(|vacation| VacationResponse {
-                    from_date: vacation.from_date,
-                    to_date: vacation.to_date,
-                    subject: vacation.subject.clone(),
-                    text_body: vacation.text_body.clone(),
-                    html_body: vacation.html_body.clone(),
-                }),
-            };
+            script.blob_hash = blob_hash;
             let current = self
                 .existing(
                     account_id,

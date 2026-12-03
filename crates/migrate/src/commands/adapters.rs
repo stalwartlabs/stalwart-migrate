@@ -14,8 +14,8 @@ use std::{
 use std::os::unix::fs::MetadataExt;
 
 use model::{ClaimId, SharedDeletes, TargetClaim, TargetProbe};
-use source_v1::V1Source;
-use source_v016::{SourceConfig, StoreSchema, V016Source};
+use source_v1::{StoreSchema, V1Source};
+use source_v016::{SourceConfig, V016Source};
 use state::{ContentHash, MetaKey, SqliteState, StateStore};
 use target_v1::{TargetConfig, V1Target};
 use target_v016::V016Target;
@@ -39,22 +39,8 @@ pub(super) fn self_check() -> Result<(), CommandError> {
     source_v1::self_check().map_err(|err| failed("v1 reader self-check failed", err))
 }
 
-#[cfg(feature = "foundation")]
-fn boot_foundationdb() -> Result<(), CommandError> {
-    target_v1::boot_foundationdb_network()
-        .map_err(|err| failed("cannot start the FoundationDB network", err))?;
-    source_v016::use_external_foundationdb_network();
-    Ok(())
-}
-
-#[cfg(not(feature = "foundation"))]
-fn boot_foundationdb() -> Result<(), CommandError> {
-    Ok(())
-}
-
 pub(super) fn boot() -> Result<(), CommandError> {
-    self_check()?;
-    boot_foundationdb()
+    self_check()
 }
 
 fn rewrite(path_map: &PathMap) -> Option<impl Fn(&str) -> String + Send + Sync + 'static> {
@@ -564,6 +550,12 @@ pub(super) struct RollbackAdapters {
 }
 
 const CLUSTER_FILE: &str = "clusterFile";
+const CLUSTER: &str = "cluster";
+const MANUAL_CLUSTER: &str = "Manual";
+const PATH: &str = "path";
+const COORDINATORS: &str = "coordinators";
+const DESCRIPTION: &str = "description";
+const CLUSTER_ID: &str = "id";
 
 fn store_definition(path: &Path) -> Result<serde_json::Value, CommandError> {
     let contents = std::fs::read(path)
@@ -639,8 +631,36 @@ impl ClientEnvironment {
         }
     }
 
-    fn cluster_file(&self, value: &serde_json::Value) -> PathBuf {
-        match value.get(CLUSTER_FILE).and_then(serde_json::Value::as_str) {
+    fn cluster(&self, value: &serde_json::Value) -> Cluster {
+        let Some(cluster) = value.get(CLUSTER) else {
+            return Cluster::File(
+                self.cluster_file(value.get(CLUSTER_FILE).and_then(serde_json::Value::as_str)),
+            );
+        };
+        if cluster.get("@type").and_then(serde_json::Value::as_str) == Some(MANUAL_CLUSTER) {
+            let text = |name: &str| {
+                cluster
+                    .get(name)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+            };
+            let coordinators = cluster
+                .get(COORDINATORS)
+                .and_then(serde_json::Value::as_object)
+                .into_iter()
+                .flat_map(|coordinators| coordinators.keys().map(String::as_str));
+            Cluster::Connection(connection_identity(
+                text(DESCRIPTION),
+                text(CLUSTER_ID),
+                coordinators,
+            ))
+        } else {
+            Cluster::File(self.cluster_file(cluster.get(PATH).and_then(serde_json::Value::as_str)))
+        }
+    }
+
+    fn cluster_file(&self, path: Option<&str>) -> PathBuf {
+        match path {
             Some(path) if !path.is_empty() => self.current_dir.join(path),
             _ => self
                 .cluster_file
@@ -655,12 +675,56 @@ impl ClientEnvironment {
     }
 }
 
-fn same_cluster(left: &Path, right: &Path) -> bool {
-    if resolved(left) == resolved(right) {
+enum Cluster {
+    File(PathBuf),
+    Connection(String),
+}
+
+impl Cluster {
+    fn connection(&self) -> Option<String> {
+        match self {
+            Cluster::File(path) => {
+                let contents = std::fs::read_to_string(path).ok()?;
+                let (name, coordinators) = contents.trim().split_once('@')?;
+                let (description, id) = name.split_once(':')?;
+                Some(connection_identity(
+                    description,
+                    id,
+                    coordinators.split(','),
+                ))
+            }
+            Cluster::Connection(connection) => Some(connection.clone()),
+        }
+    }
+}
+
+fn connection_identity<'x>(
+    description: &str,
+    id: &str,
+    coordinators: impl Iterator<Item = &'x str>,
+) -> String {
+    let mut coordinators = coordinators
+        .map(|coordinator| coordinator.trim().to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    coordinators.sort_unstable();
+    coordinators.dedup();
+    let mut identity = String::with_capacity(description.len() + id.len() + 32);
+    identity.push_str(description);
+    identity.push(':');
+    identity.push_str(id);
+    identity.push('@');
+    identity.push_str(&coordinators.join(","));
+    identity
+}
+
+fn same_cluster(left: &Cluster, right: &Cluster) -> bool {
+    if let (Cluster::File(left), Cluster::File(right)) = (left, right)
+        && resolved(left) == resolved(right)
+    {
         return true;
     }
-    match (std::fs::read(left), std::fs::read(right)) {
-        (Ok(left), Ok(right)) => left.trim_ascii() == right.trim_ascii(),
+    match (left.connection(), right.connection()) {
+        (Some(left), Some(right)) => left == right,
         _ => false,
     }
 }
@@ -684,10 +748,9 @@ fn same_database_in(
             Database::Sql { default_port } => {
                 sql_identity(left, default_port) == sql_identity(right, default_port)
             }
-            Database::Foundation => same_cluster(
-                &environment.cluster_file(left),
-                &environment.cluster_file(right),
-            ),
+            Database::Foundation => {
+                same_cluster(&environment.cluster(left), &environment.cluster(right))
+            }
         }
 }
 
@@ -718,11 +781,26 @@ pub(super) fn refuse_existing_store(target: &Path) -> Result<(), CommandError> {
 }
 
 async fn probe_schema(config: &Path, path_map: &PathMap) -> Result<StoreSchema, String> {
+    let definition = store_definition(config).map_err(|err| err.to_string())?;
+    if matches!(database_kind(&definition), Some((Database::Foundation, _))) {
+        let mut probe =
+            source_v1::SourceConfig::from_file(config).map_err(|err| err.to_string())?;
+        probe.path_rewrite =
+            rewrite(path_map).map(|rewrite| Box::new(rewrite) as source_v1::PathRewrite);
+        return V1Source::probe_schema(&probe)
+            .await
+            .map_err(|err| err.to_string());
+    }
     let mut probe = SourceConfig::from_file(config).map_err(|err| err.to_string())?;
     probe.path_rewrite =
         rewrite(path_map).map(|rewrite| Box::new(rewrite) as source_v016::PathRewrite);
     V016Source::probe_schema(&probe)
         .await
+        .map(|schema| match schema {
+            source_v016::StoreSchema::V016(version) => StoreSchema::V016(version),
+            source_v016::StoreSchema::V1(version) => StoreSchema::V1(version),
+            source_v016::StoreSchema::Missing => StoreSchema::Missing,
+        })
         .map_err(|err| err.to_string())
 }
 
@@ -1042,6 +1120,24 @@ mod tests {
             &serde_json::json!({"@type": "FoundationDb", "clusterFile": DEFAULT_CLUSTER_FILE})
         ));
         assert!(!same_database_in(&fallback, &default, &main));
+    }
+
+    // A v1 FoundationDB target, by cluster file or by manual coordinators, is recognised as the cluster of a v0.16 source.
+    #[test]
+    fn v1_foundationdb_cluster_forms_identify_the_cluster() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("source.cluster");
+        std::fs::write(&path, "docker:abc@10.0.0.2:4500,10.0.0.1:4500\n").expect("cluster file");
+        let source = serde_json::json!({"@type": "FoundationDb", "clusterFile": path});
+        let file = |path: &Path| serde_json::json!({"@type": "FoundationDb", "cluster": {"@type": "File", "path": path}});
+        let manual = |id: &str| serde_json::json!({"@type": "FoundationDb", "cluster": {"@type": "Manual", "description": "docker", "id": id, "coordinators": {"10.0.0.1:4500": true, "10.0.0.2:4500": true}}});
+        assert!(same_database(&source, &file(&path)));
+        assert!(same_database(&source, &manual("abc")));
+        assert!(same_database(&manual("abc"), &manual("abc")));
+        assert!(!same_database(&source, &manual("xyz")));
+        let other = dir.path().join("other.cluster");
+        std::fs::write(&other, "docker:abc@10.0.0.9:4500").expect("other cluster file");
+        assert!(!same_database(&source, &file(&other)));
     }
 
     // Hard links and directory aliases share files even when the paths differ.

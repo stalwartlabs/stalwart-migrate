@@ -10,7 +10,10 @@ use std::{path::PathBuf, sync::Arc};
 use registry::schema::structs::{BlobStoreBase, MetricsStore, TracingStore};
 use registry::schema::{
     prelude::{Object, ObjectInner},
-    structs::{BlobStore, Coordinator, DataStore, FoundationDbStore, InMemoryStore, SearchStore},
+    structs::{
+        BlobStore, Coordinator, DataStore, FoundationDbCluster, FoundationDbStore, InMemoryStore,
+        SearchStore,
+    },
 };
 use store::registry::bootstrap::{ObjectRewrite, RewriteAction};
 
@@ -21,7 +24,9 @@ fn rewrite_path(rewrite: &PathRewrite, path: &mut String) {
 }
 
 fn rewrite_cluster_file(rewrite: &PathRewrite, store: &mut FoundationDbStore) {
-    if let Some(path) = &mut store.cluster_file {
+    if let FoundationDbCluster::File(file) = &mut store.cluster
+        && let Some(path) = &mut file.path
+    {
         rewrite_path(rewrite, path);
     }
 }
@@ -52,21 +57,50 @@ pub(crate) fn primary_only(store: DataStore) -> DataStore {
 }
 
 #[cfg(feature = "enterprise")]
+fn primary_member(member: &mut BlobStoreBase) {
+    match member {
+        BlobStoreBase::PostgreSql(store) => store.read_replicas = Default::default(),
+        BlobStoreBase::MySql(store) => store.read_replicas = Default::default(),
+        BlobStoreBase::S3(_)
+        | BlobStoreBase::Azure(_)
+        | BlobStoreBase::FileSystem(_)
+        | BlobStoreBase::FoundationDb(_) => {}
+    }
+}
+
+#[cfg(feature = "enterprise")]
+fn rewrite_member(rewrite: &PathRewrite, member: &mut BlobStoreBase) {
+    match member {
+        BlobStoreBase::FileSystem(store) => rewrite_path(rewrite, &mut store.path),
+        BlobStoreBase::FoundationDb(store) => rewrite_cluster_file(rewrite, store),
+        BlobStoreBase::S3(_)
+        | BlobStoreBase::Azure(_)
+        | BlobStoreBase::PostgreSql(_)
+        | BlobStoreBase::MySql(_) => {}
+    }
+}
+
+#[cfg(feature = "enterprise")]
+fn member_path(member: &BlobStoreBase) -> Option<PathBuf> {
+    match member {
+        BlobStoreBase::FileSystem(store) => Some(PathBuf::from(&store.path)),
+        BlobStoreBase::S3(_)
+        | BlobStoreBase::Azure(_)
+        | BlobStoreBase::FoundationDb(_)
+        | BlobStoreBase::PostgreSql(_)
+        | BlobStoreBase::MySql(_) => None,
+    }
+}
+
+#[cfg(feature = "enterprise")]
 fn primary_blob_store(store: &mut BlobStore) {
     match store {
         BlobStore::PostgreSql(store) => store.read_replicas = Default::default(),
         BlobStore::MySql(store) => store.read_replicas = Default::default(),
-        BlobStore::Sharded(sharded) => {
-            for member in sharded.stores.values_mut() {
-                match member {
-                    BlobStoreBase::PostgreSql(store) => store.read_replicas = Default::default(),
-                    BlobStoreBase::MySql(store) => store.read_replicas = Default::default(),
-                    BlobStoreBase::S3(_)
-                    | BlobStoreBase::Azure(_)
-                    | BlobStoreBase::FileSystem(_)
-                    | BlobStoreBase::FoundationDb(_) => {}
-                }
-            }
+        BlobStore::Sharded(sharded) => sharded.stores.values_mut().for_each(primary_member),
+        BlobStore::Mirrored(mirrored) => {
+            primary_member(&mut mirrored.primary);
+            primary_member(&mut mirrored.secondary);
         }
         BlobStore::Default
         | BlobStore::S3(_)
@@ -84,17 +118,14 @@ pub(crate) fn rewrite_blob_store(rewrite: &PathRewrite, store: &mut BlobStore) {
         BlobStore::FileSystem(store) => rewrite_path(rewrite, &mut store.path),
         BlobStore::FoundationDb(store) => rewrite_cluster_file(rewrite, store),
         #[cfg(feature = "enterprise")]
-        BlobStore::Sharded(sharded) => {
-            for member in sharded.stores.values_mut() {
-                match member {
-                    BlobStoreBase::FileSystem(store) => rewrite_path(rewrite, &mut store.path),
-                    BlobStoreBase::FoundationDb(store) => rewrite_cluster_file(rewrite, store),
-                    BlobStoreBase::S3(_)
-                    | BlobStoreBase::Azure(_)
-                    | BlobStoreBase::PostgreSql(_)
-                    | BlobStoreBase::MySql(_) => {}
-                }
-            }
+        BlobStore::Sharded(sharded) => sharded
+            .stores
+            .values_mut()
+            .for_each(|member| rewrite_member(rewrite, member)),
+        #[cfg(feature = "enterprise")]
+        BlobStore::Mirrored(mirrored) => {
+            rewrite_member(rewrite, &mut mirrored.primary);
+            rewrite_member(rewrite, &mut mirrored.secondary);
         }
         BlobStore::Default
         | BlobStore::S3(_)
@@ -108,17 +139,11 @@ pub(crate) fn file_system_paths(store: &BlobStore) -> Vec<PathBuf> {
     match store {
         BlobStore::FileSystem(store) => vec![PathBuf::from(&store.path)],
         #[cfg(feature = "enterprise")]
-        BlobStore::Sharded(sharded) => sharded
-            .stores
-            .values()
-            .filter_map(|member| match member {
-                BlobStoreBase::FileSystem(store) => Some(PathBuf::from(&store.path)),
-                BlobStoreBase::S3(_)
-                | BlobStoreBase::Azure(_)
-                | BlobStoreBase::FoundationDb(_)
-                | BlobStoreBase::PostgreSql(_)
-                | BlobStoreBase::MySql(_) => None,
-            })
+        BlobStore::Sharded(sharded) => sharded.stores.values().filter_map(member_path).collect(),
+        #[cfg(feature = "enterprise")]
+        BlobStore::Mirrored(mirrored) => [&mirrored.primary, &mirrored.secondary]
+            .into_iter()
+            .filter_map(member_path)
             .collect(),
         BlobStore::Default
         | BlobStore::S3(_)

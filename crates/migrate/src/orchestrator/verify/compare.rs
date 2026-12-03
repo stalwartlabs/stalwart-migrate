@@ -7,11 +7,11 @@
 use std::{borrow::Cow, fmt::Write as _};
 
 use model::{
-    AclRecord, AddressBookRecord, CalendarEventRecord, CalendarRecord, Collection, ContactRecord,
-    DavNameRecord, DeadPropertyRecord, DeadPropertyTag, EmailRecord, EventNotificationRecord,
-    EventPreferencesRecord, Explanation, FileNodeRecord, IdentityRecord, LogChanges, LogEntry,
-    MailboxRecord, Record, RecordBatch, SieveRecord, SubmissionRecord, TimeZoneRecord,
-    VanishedRecord,
+    AclRecord, AddressBookRecord, AppleCalendarProperty, CalendarEventRecord, CalendarRecord,
+    Collection, ContactRecord, DavNameRecord, DeadPropertyRecord, DeadPropertyTag, EmailRecord,
+    EventNotificationRecord, EventPreferencesRecord, Explanation, FileNodeRecord, IdentityRecord,
+    LogChanges, LogEntry, MailboxRecord, Record, RecordBatch, SieveRecord, SubmissionRecord,
+    TimeZoneRecord, VanishedRecord,
 };
 use rustc_hash::FxHashMap;
 use source_v1::{same_icalendar, same_vcard};
@@ -24,6 +24,9 @@ const MAX_LISTED_KEYWORDS: usize = 5;
 const MAX_KEYWORD_CHARS: usize = 64;
 
 pub(super) type Fields = Vec<&'static str>;
+
+const APPLE_CALENDAR_COLOR: &str = "{http://apple.com/ns/ical/}calendar-color";
+const APPLE_CALENDAR_ORDER: &str = "{http://apple.com/ns/ical/}calendar-order";
 
 pub(super) trait Compare: Record + Clone {
     fn compare(&self, target: &Self, fields: &mut Fields);
@@ -312,6 +315,29 @@ fn remove_dead(record: &mut DeadPropertyRecord, label: &str) {
     });
 }
 
+fn append_apple_elements(record: &mut DeadPropertyRecord, from: &DeadPropertyRecord) {
+    let mut depth = 0usize;
+    let mut copying = false;
+    for tag in &from.0 {
+        match tag {
+            DeadPropertyTag::ElementStart { name, attrs } => {
+                if depth == 0 {
+                    copying = AppleCalendarProperty::parse(name, attrs.as_deref()).is_some();
+                }
+                depth += 1;
+            }
+            DeadPropertyTag::ElementEnd => depth = depth.saturating_sub(1),
+            DeadPropertyTag::Text(_) => (),
+        }
+        if copying {
+            record.0.push(tag.clone());
+        }
+        if depth == 0 {
+            copying = false;
+        }
+    }
+}
+
 fn remove_dead_attribute(record: &mut DeadPropertyRecord, label: &str, attribute: &str) {
     let mut depth = 0usize;
     let mut inside = false;
@@ -508,8 +534,26 @@ impl Compare for CalendarRecord {
         );
     }
 
-    fn explain(&mut self, _target: &Self, explanation: &Explanation) {
+    fn explain(&mut self, target: &Self, explanation: &Explanation) {
         match explanation {
+            Explanation::AppleCalendar(account_id) => {
+                remove_dead(&mut self.dead_properties, APPLE_CALENDAR_COLOR);
+                remove_dead(&mut self.dead_properties, APPLE_CALENDAR_ORDER);
+                append_apple_elements(&mut self.dead_properties, &target.dead_properties);
+                let written = target
+                    .preferences
+                    .iter()
+                    .find(|preferences| preferences.account_id == *account_id);
+                if let (Some(source), Some(written)) = (
+                    self.preferences
+                        .iter_mut()
+                        .find(|preferences| preferences.account_id == *account_id),
+                    written,
+                ) {
+                    source.color.clone_from(&written.color);
+                    source.sort_order = written.sort_order;
+                }
+            }
             Explanation::TimeZone(account_id) => {
                 for preferences in &mut self.preferences {
                     if preferences.account_id == *account_id {

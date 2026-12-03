@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use email::message::index::subject::{search_subject, search_subject_query};
-use nlp::language::Language;
+use crate::message::index::subject::{search_subject, search_subject_query};
+use nlp::{language::Language, tokenizers::word::has_alnum_run};
 use std::borrow::Cow;
 use store::search::{EmailSearchField, SearchFilter};
 
@@ -35,19 +35,20 @@ pub(super) fn strip_subject_prefix(text: &str) -> Cow<'_, str> {
 }
 
 pub(super) fn push_text(filters: &mut Vec<SearchFilter>, text: &str, language: Language) {
-    let mut tokens = TextTokens { rest: text };
+    let mut tokens = TextTokens { rest: text }.filter(|token| has_alnum_run(token));
     let Some(first) = tokens.next() else {
         push_text_fields(filters, text, language);
         return;
     };
-    if tokens.remainder().is_empty() {
+    let Some(second) = tokens.next() else {
         push_text_fields(filters, first, language);
         return;
-    }
+    };
 
     filters.push(SearchFilter::And);
     push_text_fields(filters, first, language);
-    for token in tokens.take(MAX_TEXT_TOKENS - 1) {
+    push_text_fields(filters, second, language);
+    for token in tokens.take(MAX_TEXT_TOKENS - 2) {
         push_text_fields(filters, token, language);
     }
     filters.push(SearchFilter::End);
@@ -69,12 +70,6 @@ fn push_text_fields(filters: &mut Vec<SearchFilter>, text: &str, language: Langu
 
 struct TextTokens<'x> {
     rest: &'x str,
-}
-
-impl<'x> TextTokens<'x> {
-    fn remainder(&self) -> &'x str {
-        self.rest.trim()
-    }
 }
 
 impl<'x> Iterator for TextTokens<'x> {
@@ -105,5 +100,5 @@ fn split_phrase(text: &str, quote: char) -> Option<(&str, &str)> {
 
 #[cfg(all(test, stalwart_tests))]
 #[rustfmt::skip]
-#[path = "../../../../../../stalwart-tests/unit/jmap/src/email/query/text/tests.rs"]
+#[path = "../../../../../../stalwart-tests/unit/email/src/message/query/text/tests.rs"]
 mod tests;

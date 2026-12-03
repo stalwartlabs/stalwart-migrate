@@ -28,6 +28,7 @@ pub mod archive;
 pub mod batch;
 pub mod blob;
 pub mod chunk;
+pub mod create_lock;
 pub mod dav;
 pub mod document;
 pub mod encryption;
@@ -39,7 +40,7 @@ pub mod state;
 pub mod transaction;
 
 #[derive(Debug, Clone)]
-pub struct ObjectQuota([u32; StorageQuota::COUNT - 1]);
+pub struct ObjectQuota([u32; StorageQuota::COUNT]);
 
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>

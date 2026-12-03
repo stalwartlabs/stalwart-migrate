@@ -1,0 +1,59 @@
+{
+  "aborted": false,
+  "changes": [
+    {
+      "change": "dropped",
+      "key": "x:DnsServer/b",
+      "level": "warning",
+      "path": "apiKey",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:DnsServer/b",
+      "level": "warning",
+      "path": "customerNumber",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:DnsServer/b",
+      "level": "warning",
+      "path": "password",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "transformed",
+      "key": "x:DnsServer/b",
+      "level": "info",
+      "path": "apiKey"
+    }
+  ],
+  "deferred": [],
+  "dropped": [],
+  "objects": [
+    {
+      "key": "x:DnsServer/b",
+      "source": "x:DnsServer/b",
+      "value": {
+        "@type": "Netcup",
+        "apiKey": {
+          "@type": "Value",
+          "secret": "clouddns-key"
+        },
+        "description": "netcup",
+        "pollInterval": 2000,
+        "propagationTimeout": 60000,
+        "timeout": 30000,
+        "ttl": 300000
+      }
+    }
+  ],
+  "questions": [
+    {
+      "answered": true,
+      "key": "x:DnsServer/b",
+      "prompt": "netcup_api_key"
+    }
+  ]
+}

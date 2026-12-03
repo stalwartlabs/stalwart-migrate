@@ -17,6 +17,7 @@ jmap_proto = { path = "../../vendor/v1/crates/jmap-proto" }
 jmap-tools = { path = "../../vendor/v1/crates/jmap-tools" }
 model = { path = "../model" }
 registry = { path = "../../vendor/v1/crates/registry" }
+sieve-rs = { path = "../../vendor/v1/crates/sieve" }
 roaring = "0.11.5"
 rustc-hash = "2.1.3"
 serde_json = "1.0.149"
@@ -30,7 +31,7 @@ utils = { path = "../../vendor/v1/crates/utils" }
 
 [features]
 rocks = ["store/rocks", "target-v1/rocks"]
-foundation = ["store/foundation", "common/foundation"]
+foundation = ["store/foundation", "store/foundation-native", "common/foundation"]
 postgres = ["store/postgres", "directory/postgres"]
 mysql = ["store/mysql", "directory/mysql"]
 sqlite = ["store/sqlite", "directory/sqlite", "target-v1/sqlite"]

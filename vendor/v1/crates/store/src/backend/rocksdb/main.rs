@@ -52,6 +52,7 @@ enum CfProfile {
     ScanLookup,
     /// Point read and point deleted at a high rate.
     Churn,
+    HashedChurn,
     /// Scanned from the oldest key and point deleted once consumed, with empty values.
     Queue,
     /// Counters, read for update and rewritten by every commit that changes them.
@@ -78,9 +79,9 @@ impl RocksDbProfile for Subspace {
             | Subspace::TelemetryMetric
             | Subspace::RegistryIndex => CfProfile::Scan,
             Subspace::SearchTerm | Subspace::IndexProperty => CfProfile::ScanLookup,
+            Subspace::BlobLink => CfProfile::HashedChurn,
             Subspace::TaskQueue
             | Subspace::DeletedItems
-            | Subspace::BlobLink
             | Subspace::QueueMessage
             | Subspace::ReportOut
             | Subspace::ReportIn
@@ -148,6 +149,7 @@ impl RocksDbStore {
             blocking: BlockingPermits::new(pool_workers),
             blob_gc: Default::default(),
             counter_slots: super::slots::CounterSlots::new(pool_workers),
+            backup_lock: Default::default(),
             #[cfg(stalwart_tests)]
             probe: Default::default(),
         })))
@@ -186,6 +188,7 @@ impl RocksDbStore {
             blocking: BlockingPermits::new(pool_workers),
             blob_gc: Default::default(),
             counter_slots: super::slots::CounterSlots::new(pool_workers),
+            backup_lock: Default::default(),
             #[cfg(stalwart_tests)]
             probe: Default::default(),
         })))
@@ -285,6 +288,10 @@ fn cf_options(profile: CfProfile, cache: &Cache, write_buffer_size: usize) -> Op
                 CHURN_DELETION_TRIGGER,
                 CHURN_DELETION_RATIO,
             );
+        }
+        CfProfile::HashedChurn => {
+            opts.set_compression_type(DBCompressionType::Lz4);
+            opts.set_target_file_size_base(CHURN_TARGET_FILE_SIZE);
         }
         CfProfile::Queue => {
             block_opts.set_block_size(SCAN_BLOCK_SIZE);

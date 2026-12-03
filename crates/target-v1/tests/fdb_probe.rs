@@ -6,7 +6,9 @@
 
 #![cfg(feature = "foundation")]
 
-use foundationdb::Database;
+use std::ops::Bound;
+
+use fdb::{ClusterConfig, ClusterSource, Database, Error, KeyCursor, RangeOptions};
 use model::{Edition, Target, TargetProbe};
 use serde_json::json;
 use target_v1::{TargetConfig, V1Target};
@@ -23,12 +25,26 @@ async fn exclusive_empty_cluster() -> (String, tokio::sync::MutexGuard<'static, 
     let guard = CLUSTER.lock().await;
     let cluster_file =
         std::env::var("TARGET_V1_FDB_CLUSTER_FILE").expect("TARGET_V1_FDB_CLUSTER_FILE");
-    target_v1::boot_foundationdb_network().expect("fdb network");
-    let db = Database::new(Some(&cluster_file)).expect("cluster");
-    let trx = db.create_trx().expect("trx");
-    trx.clear_range(b"", b"\xff");
-    trx.commit().await.expect("clear the cluster");
+    let db = open_database(&cluster_file);
+    let mut trx = db.transaction(Default::default());
+    trx.clear_range(b"", b"\xff").expect("clear");
+    trx.commit()
+        .await
+        .map_err(Error::from)
+        .expect("clear the cluster");
     (cluster_file, guard)
+}
+
+fn open_database(cluster_file: &str) -> Database {
+    Database::open(ClusterConfig {
+        cluster: ClusterSource::File(cluster_file.into()),
+        ..Default::default()
+    })
+    .expect("cluster")
+}
+
+fn target_json(cluster_file: &str) -> String {
+    json!({"@type": "FoundationDb", "cluster": {"@type": "File", "path": cluster_file}}).to_string()
 }
 
 // A FoundationDB cluster that holds keys outside the store subspaces (another application's) is foreign: the probe reports it and open refuses it without writing; without those keys the cluster is empty, and after prepare it is initialized.
@@ -36,31 +52,32 @@ async fn exclusive_empty_cluster() -> (String, tokio::sync::MutexGuard<'static, 
 #[ignore = "needs TARGET_V1_FDB_CLUSTER_FILE with the path of a cluster file of a FoundationDB 7.4 cluster the tests may clear"]
 async fn fdb_cluster_shared_with_another_application_is_foreign() {
     let (cluster_file, _cluster) = exclusive_empty_cluster().await;
-    let db = Database::new(Some(&cluster_file)).expect("cluster");
+    let db = open_database(&cluster_file);
     let dir = tempfile::tempdir().expect("tempdir");
     let config = dir.path().join("target.json");
-    std::fs::write(
-        &config,
-        json!({"@type": "FoundationDb", "clusterFile": cluster_file}).to_string(),
-    )
-    .expect("write config");
+    std::fs::write(&config, target_json(&cluster_file)).expect("write config");
     let write = async |set: bool| {
-        let trx = db.create_trx().expect("trx");
+        let mut trx = db.transaction(Default::default());
         if set {
-            trx.set(FOREIGN_KEY, b"1");
+            trx.set(FOREIGN_KEY, b"1").expect("set");
         } else {
-            trx.clear(FOREIGN_KEY);
+            trx.clear(FOREIGN_KEY).expect("clear");
         }
-        trx.commit().await.expect("commit");
+        trx.commit().await.map_err(Error::from).expect("commit");
     };
-    let keys = async || {
-        let trx = db.create_trx().expect("trx");
-        trx.get_range(&(&b""[..], &b"\xff"[..]).into(), 1, true)
+    let first_key = async || {
+        let trx = db.read(Default::default()).await.expect("read");
+        let mut cursor = KeyCursor::new(
+            Bound::Included(&b""[..]),
+            Bound::Excluded(&b"\xff"[..]),
+            RangeOptions::default(),
+        )
+        .expect("cursor");
+        cursor
+            .next(trx.snapshot())
             .await
             .expect("range")
-            .iter()
-            .map(|value| value.key().to_vec())
-            .collect::<Vec<_>>()
+            .and_then(|page| page.first().map(<[u8]>::to_vec))
     };
     write(true).await;
     let target_config = || TargetConfig {
@@ -74,7 +91,7 @@ async fn fdb_cluster_shared_with_another_application_is_foreign() {
         TargetProbe::Foreign
     );
     assert!(V1Target::open(target_config()).await.is_err());
-    assert_eq!(keys().await, vec![FOREIGN_KEY.to_vec()]);
+    assert_eq!(first_key().await, Some(FOREIGN_KEY.to_vec()));
     write(false).await;
     assert_eq!(
         V1Target::probe_store(&target_config(), None)
@@ -103,11 +120,7 @@ async fn fdb_concurrent_claim_generation_swap_has_one_winner() {
     let (cluster_file, _cluster) = exclusive_empty_cluster().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let config = dir.path().join("target.json");
-    std::fs::write(
-        &config,
-        json!({"@type": "FoundationDb", "clusterFile": cluster_file}).to_string(),
-    )
-    .expect("write config");
+    std::fs::write(&config, target_json(&cluster_file)).expect("write config");
     let claim = TargetClaim::New(ClaimId::from_bytes([0x11; ClaimId::LEN]));
     let open = async || {
         V1Target::open_claimed(
@@ -151,11 +164,7 @@ async fn fdb_swap_landed_elsewhere_is_won_after_a_cached_read() {
     let (cluster_file, _cluster) = exclusive_empty_cluster().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let config = dir.path().join("target.json");
-    std::fs::write(
-        &config,
-        json!({"@type": "FoundationDb", "clusterFile": cluster_file}).to_string(),
-    )
-    .expect("write config");
+    std::fs::write(&config, target_json(&cluster_file)).expect("write config");
     let claim = TargetClaim::New(ClaimId::from_bytes([0x11; ClaimId::LEN]));
     let open = async || {
         V1Target::open_claimed(
@@ -204,11 +213,7 @@ async fn fdb_generation_read_after_another_swap_is_fresh() {
     let (cluster_file, _cluster) = exclusive_empty_cluster().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let config = dir.path().join("target.json");
-    std::fs::write(
-        &config,
-        json!({"@type": "FoundationDb", "clusterFile": cluster_file}).to_string(),
-    )
-    .expect("write config");
+    std::fs::write(&config, target_json(&cluster_file)).expect("write config");
     let claim = TargetClaim::New(ClaimId::from_bytes([0x11; ClaimId::LEN]));
     let open = async || {
         V1Target::open_claimed(

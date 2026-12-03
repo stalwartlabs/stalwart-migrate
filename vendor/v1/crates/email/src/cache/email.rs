@@ -7,7 +7,7 @@
 use crate::{
     cache::mailbox::MailboxCacheAccess,
     message::messagedata::{
-        EmailMessageData, KEYWORD_BITS, KeywordsIter, MessageData, SERVER_SET_KEYWORDS,
+        EmailMessageData, KEYWORD_BITS, KeywordDiff, KeywordsIter, MessageData, SERVER_SET_KEYWORDS,
     },
 };
 use common::{
@@ -31,6 +31,62 @@ use utils::map::bitmap::Bitmap;
 
 pub(crate) const HAS_CUSTOM_KEYWORDS: u32 = 1 << 31;
 const READ_KEYWORDS: u32 = (1 << SEEN) | (1 << DRAFT);
+
+pub struct KeywordWrites {
+    writes: Vec<KeywordWrite>,
+    mailboxes_changed: bool,
+}
+
+pub(crate) struct KeywordWrite {
+    pub position: u32,
+    pub document_id: u32,
+    pub keywords: u32,
+    pub commit_point: u32,
+}
+
+const _: () = assert!(size_of::<KeywordWrite>() <= 16);
+
+impl KeywordWrites {
+    pub fn with_capacity(capacity: usize) -> Self {
+        KeywordWrites {
+            writes: Vec::with_capacity(capacity),
+            mailboxes_changed: false,
+        }
+    }
+
+    pub fn push(
+        &mut self,
+        message: MessageRef<'_>,
+        diff: &KeywordDiff,
+        commit_point: usize,
+    ) -> bool {
+        let (Some(keywords), Ok(commit_point)) = (
+            diff.keyword_bits(message.keywords()),
+            u32::try_from(commit_point),
+        ) else {
+            return false;
+        };
+        self.writes.push(KeywordWrite {
+            position: message.position(),
+            document_id: message.document_id(),
+            keywords,
+            commit_point,
+        });
+        true
+    }
+
+    pub fn set_mailboxes_changed(&mut self) {
+        self.mailboxes_changed = true;
+    }
+
+    pub(crate) fn writes(&self) -> &[KeywordWrite] {
+        &self.writes
+    }
+
+    pub(crate) fn mailboxes_changed(&self) -> bool {
+        self.mailboxes_changed
+    }
+}
 
 struct MessagesCacheBuilder {
     pub change_id: u64,
@@ -329,6 +385,17 @@ impl MessageAccess {
                 .mailboxes()
                 .iter()
                 .any(|uid| mailboxes.contains(uid.mailbox_id)),
+        }
+    }
+
+    #[inline]
+    pub fn allows_all(&self, message: MessageRef<'_>) -> bool {
+        match self {
+            MessageAccess::All => true,
+            MessageAccess::Mailboxes(mailboxes) => message
+                .mailboxes()
+                .iter()
+                .all(|uid| mailboxes.contains(uid.mailbox_id)),
         }
     }
 

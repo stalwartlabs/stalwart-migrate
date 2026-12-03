@@ -11,7 +11,10 @@ use email::{
         messagedata::{MessageData, SERVER_SET_KEYWORDS},
         metadata::MetadataRow,
     },
-    sieve::SieveScript,
+    sieve::{
+        SieveScript,
+        rules::{MANAGED_SCRIPT_ID, ManagedScript, is_managed_script},
+    },
     submission::{Address, Delivered as V1Delivered, EmailSubmission, UndoStatus as V1Undo},
 };
 use model::{
@@ -19,10 +22,13 @@ use model::{
     IdentityRecord, MailboxRecord, MailboxUid, SieveRecord, SmtpAddressRecord, SubmissionRecord,
     UndoStatus, VacationRecord,
 };
+use sieve::Sieve;
 use store::Deserialize;
 
 use super::common::{acls, archive, blob_hash, stored_parent};
 use crate::adapter::error::{corrupt, trc_error};
+
+const VACATION_SCRIPT_NAME: &str = "vacation";
 
 pub(super) fn mailbox(document_id: u32, bytes: &[u8]) -> model::Result<MailboxRecord> {
     let mailbox = archive(bytes)?
@@ -79,18 +85,37 @@ pub(super) fn sieve(document_id: u32, bytes: &[u8]) -> model::Result<SieveRecord
     let script = archive(bytes)?
         .deserialize::<SieveScript>()
         .map_err(trc_error)?;
+    let vacation = (document_id == MANAGED_SCRIPT_ID && is_managed_script(&script.name))
+        .then(|| managed_vacation(&script.script))
+        .flatten();
     Ok(SieveRecord {
         document_id,
-        name: script.name,
+        name: if vacation.is_some() {
+            VACATION_SCRIPT_NAME.into()
+        } else {
+            script.name
+        },
         blob_hash: blob_hash(&script.blob_hash),
         size: script.size,
-        vacation: script.vacation_response.map(|vacation| VacationRecord {
-            from_date: vacation.from_date,
-            to_date: vacation.to_date,
-            subject: vacation.subject,
-            text_body: vacation.text_body,
-            html_body: vacation.html_body,
-        }),
+        vacation,
+    })
+}
+
+fn managed_vacation(bytecode: &[u8]) -> Option<VacationRecord> {
+    let sieve = Sieve::from_bytes(bytecode).ok()?;
+    let managed = ManagedScript::decode(&sieve).ok()?;
+    if !managed.rules.is_empty()
+        || !managed.blocked_senders.is_empty()
+        || !managed.safe_senders.is_empty()
+    {
+        return None;
+    }
+    managed.vacation.map(|vacation| VacationRecord {
+        from_date: vacation.from_date,
+        to_date: vacation.to_date,
+        subject: vacation.subject,
+        text_body: vacation.text_body,
+        html_body: vacation.html_body,
     })
 }
 

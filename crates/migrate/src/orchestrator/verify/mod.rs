@@ -722,6 +722,9 @@ impl<S: Source, R: Source, St: StateStore, C: RegistryConverter> Verifier<S, R, 
             else {
                 continue;
             };
+            if script.vacation.is_some() && copy.vacation.is_some() {
+                continue;
+            }
             let original = retry(policy, || self.source.read_blob(&script.blob_hash)).await?;
             let copied = retry(policy, || self.target.read_blob(&copy.blob_hash)).await?;
             let original = original.as_ref().map(|blob| script_text(blob, script));

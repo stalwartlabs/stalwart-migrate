@@ -231,6 +231,12 @@
     },
     {
       "change": "default_inherited",
+      "key": "x:SieveUserInterpreter",
+      "level": "info",
+      "path": "maxStringLength"
+    },
+    {
+      "change": "default_inherited",
       "key": "x:SpfReportSettings",
       "level": "info",
       "path": "fromAddress"
@@ -517,6 +523,12 @@
       "key": "x:Http",
       "level": "info",
       "path": "clientIpSource"
+    },
+    {
+      "change": "transformed",
+      "key": "x:MetricsStore",
+      "level": "info",
+      "path": "cluster"
     },
     {
       "change": "transformed",
@@ -1181,7 +1193,10 @@
         },
         "dataStore": {
           "@type": "FoundationDb",
-          "clusterFile": null,
+          "cluster": {
+            "@type": "File",
+            "path": null
+          },
           "datacenterId": "s8",
           "machineId": "s8",
           "transactionRetryDelay": 5,
@@ -1817,7 +1832,10 @@
       "source": "x:MetricsStore",
       "value": {
         "@type": "FoundationDb",
-        "clusterFile": "s6",
+        "cluster": {
+          "@type": "File",
+          "path": "s6"
+        },
         "datacenterId": null,
         "machineId": null,
         "transactionRetryLimit": null
@@ -2598,7 +2616,6 @@
         "maxScriptNameLength": 1,
         "maxScriptSize": 1,
         "maxScripts": 100,
-        "maxStringLength": 4096,
         "maxVarNameLength": 32
       }
     },

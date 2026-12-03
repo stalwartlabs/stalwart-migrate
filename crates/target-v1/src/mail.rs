@@ -15,7 +15,13 @@ use email::{
         messagedata::{MessageData, PendingMessageData},
         metadata::ExtraHeaders,
     },
-    sieve::{SieveScript, VacationResponse},
+    sieve::{
+        SieveScript,
+        rules::{
+            MANAGED_SCRIPT_ID, MANAGED_SCRIPT_NAME, ManagedScript,
+            VacationResponse as ManagedVacation,
+        },
+    },
     submission::{Address, Delivered, DeliveryStatus, EmailSubmission, Envelope, UndoStatus},
 };
 use futures::{StreamExt, stream};
@@ -282,25 +288,47 @@ impl V1Target {
         outcome: &mut WriteOutcome,
     ) -> model::Result<()> {
         for record in records {
-            let Some(blob) = server
-                .get_blob(record.blob_hash.as_bytes(), 0..usize::MAX)
-                .await
-                .map_err(trc_error)?
-            else {
-                outcome.issues.push(issue(
-                    Severity::Error,
-                    IssueKind::Failed,
-                    model::Collection::SieveScript,
-                    record.document_id,
-                    format!("sieve script blob {} is missing", record.blob_hash),
-                ));
-                continue;
+            let managed;
+            let blob;
+            let (name, raw): (&str, &[u8]) = match (&record.vacation, record.document_id) {
+                (Some(vacation), MANAGED_SCRIPT_ID) => {
+                    let account = server.account_info(account_id).await.map_err(trc_error)?;
+                    let mut script = ManagedScript::default();
+                    script.set_vacation(ManagedVacation {
+                        is_enabled: true,
+                        from_date: vacation.from_date,
+                        to_date: vacation.to_date,
+                        subject: vacation.subject.clone(),
+                        text_body: vacation.text_body.clone(),
+                        html_body: vacation.html_body.clone(),
+                    });
+                    managed = script.emit(None, account.addresses(), None);
+                    (MANAGED_SCRIPT_NAME, managed.as_bytes())
+                }
+                _ => {
+                    let Some(bytes) = server
+                        .get_blob(record.blob_hash.as_bytes(), 0..usize::MAX)
+                        .await
+                        .map_err(trc_error)?
+                    else {
+                        outcome.issues.push(issue(
+                            Severity::Error,
+                            IssueKind::Failed,
+                            model::Collection::SieveScript,
+                            record.document_id,
+                            format!("sieve script blob {} is missing", record.blob_hash),
+                        ));
+                        continue;
+                    };
+                    blob = bytes;
+                    let raw = blob
+                        .get(..usize::try_from(record.size).unwrap_or(usize::MAX))
+                        .unwrap_or(&blob);
+                    (record.name.as_str(), raw)
+                }
             };
-            let raw = blob
-                .get(..usize::try_from(record.size).unwrap_or(usize::MAX))
-                .unwrap_or(&blob);
-            let mut script = SieveScript::new(record.name.clone(), BlobHash::default())
-                .with_size(raw.len() as u32);
+            let mut script =
+                SieveScript::new(name, BlobHash::default()).with_size(raw.len() as u32);
             match server.core.sieve.untrusted_compiler.compile(raw) {
                 Ok(compiled) => script.set_script(&compiled),
                 Err(err) => outcome.issues.push(issue(
@@ -312,15 +340,6 @@ impl V1Target {
                         "sieve script does not compile in v1 and stays inactive until fixed: {err}"
                     ),
                 )),
-            }
-            if let Some(vacation) = &record.vacation {
-                script = script.with_vacation_response(VacationResponse {
-                    from_date: vacation.from_date,
-                    to_date: vacation.to_date,
-                    subject: vacation.subject.clone(),
-                    text_body: vacation.text_body.clone(),
-                    html_body: vacation.html_body.clone(),
-                });
             }
             let (blob_hash, hold) = server
                 .hold_blob(

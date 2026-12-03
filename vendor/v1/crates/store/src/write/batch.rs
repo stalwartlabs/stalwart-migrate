@@ -713,6 +713,10 @@ impl BatchBuilder {
         !self.commit_points.is_empty()
     }
 
+    pub fn commit_point_count(&self) -> usize {
+        self.commit_points.len()
+    }
+
     #[inline]
     pub fn is_large_batch(&self) -> bool {
         self.batch_size > MAX_COMMIT_BYTES || self.batch_ops > MAX_COMMIT_OPS

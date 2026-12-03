@@ -528,6 +528,12 @@
     },
     {
       "change": "transformed",
+      "key": "x:Bootstrap",
+      "level": "info",
+      "path": "dataStore/cluster"
+    },
+    {
+      "change": "transformed",
       "key": "x:DmarcReportSettings",
       "level": "info",
       "path": "aggregateFromAddress"
@@ -1076,13 +1082,20 @@
       "value": {
         "blobStore": {
           "@type": "FoundationDb",
+          "cluster": {
+            "@type": "File",
+            "path": null
+          },
           "datacenterId": "s9",
           "transactionRetryDelay": 100,
           "transactionRetryLimit": 1
         },
         "dataStore": {
           "@type": "FoundationDb",
-          "clusterFile": "s9",
+          "cluster": {
+            "@type": "File",
+            "path": "s9"
+          },
           "datacenterId": "s5",
           "machineId": "s5",
           "transactionRetryDelay": 0,
@@ -1268,7 +1281,7 @@
       "source": "x:DataRetention",
       "value": {
         "archiveDeletedAccountsFor": null,
-        "archiveDeletedItemsFor": null,
+        "archiveDeletedEmailsFor": null,
         "blobCleanupSchedule": {
           "@type": "Hourly"
         },

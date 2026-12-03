@@ -283,7 +283,7 @@ fn describe(rows: &[ReportLine]) -> Vec<String> {
         .collect()
 }
 
-// A clean migration verifies, explains only the reported dead property drop, and finalizes.
+// A clean migration verifies, explains only the reported dead property drop and the Apple calendar properties moved into the preferences, and finalizes.
 #[tokio::test(flavor = "multi_thread")]
 async fn clean_migration_verifies_and_finalizes() {
     let scenario = Scenario::migrated().await;
@@ -298,7 +298,7 @@ async fn clean_migration_verifies_and_finalizes() {
     assert_eq!(verified.accounts_checked, 1);
     assert_eq!(
         describe(&verified.rows),
-        ["Some(\"calendar\")/Some(0): differs in the target: deadProperties"]
+        ["Some(\"calendar\")/Some(0): differs in the target: preferences, deadProperties"]
     );
 
     let (code, output) = scenario.cli(&["run", "--exclude", "calendars"], true);
@@ -2855,18 +2855,26 @@ mod foundation {
             eprintln!("{CLUSTER_FILE} not set, skipping");
             return;
         };
-        target_v1::boot_foundationdb_network().expect("fdb network");
-        source_v016::use_external_foundationdb_network();
         let (scenario, back) = probe_scenario().await;
+        let v016_config = scenario.path("fdb-v016.json");
+        std::fs::write(
+            &v016_config,
+            serde_json::json!({"@type": "FoundationDb", "clusterFile": cluster_file}).to_string(),
+        )
+        .expect("v0.16 fdb config");
         let config = scenario.path("fdb.json");
         std::fs::write(
             &config,
-            serde_json::json!({"@type": "FoundationDb", "clusterFile": cluster_file}).to_string(),
+            serde_json::json!({
+                "@type": "FoundationDb",
+                "cluster": {"@type": "File", "path": cluster_file},
+            })
+            .to_string(),
         )
         .expect("fdb config");
 
         clear(&cluster_file);
-        source_v016::testkit::create_store(&config).await;
+        source_v016::testkit::create_store(&v016_config).await;
         let before = fdbcli(&cluster_file, WHOLE_KEYSPACE);
         let (code, output) = rollback(&config, &back, scenario.path("rollback-v016"));
         assert_eq!(code, EXIT_USAGE, "{output}");
@@ -3235,7 +3243,7 @@ async fn final_run_completes_the_stock_spam_tags() {
     };
     let first = tags().await;
     let names: Vec<&str> = first.iter().map(|(tag, _)| tag.as_str()).collect();
-    assert_eq!(first.len(), 36, "{names:?}");
+    assert_eq!(first.len(), 41, "{names:?}");
     assert!(
         !names.iter().any(|tag| tag.starts_with("LLM_")),
         "{names:?}"

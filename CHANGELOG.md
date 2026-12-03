@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-03
+
+### Changed
+- The tool writes stores for Stalwart v1.2.3, which it now requires.
+- v1 FoundationDB stores are read and written with the native client of Stalwart v1.2, so the FoundationDB client library is only needed for the v0.16 store. The FoundationDB settings of a v1 target configuration use `cluster` (`{"@type": "File", "path": ...}`) instead of `clusterFile`.
+- Vacation responses become the managed Sieve script of v1.2, and the active script follows them; rollback turns them back into the v0.16 `vacation` script.
+- Netcup DNS servers need a CloudDNS API key, which `prepare` asks for, since v1.2 uses netcup's key-only API.
+- Relay routes with a user name and secret get `Basic` authentication; FoundationDB stores get a `File` cluster with the v0.16 cluster file.
+- Default roles get the permissions new in v1.2 (mail rules, blocked and safe senders, passkeys, calendar settings), and tenant administrator roles lose `fetchAnyBlob`, as in v1.2.
+- The final run adds the spam filter tags new in v1.2 (`HTML_IMAGE_ONLY` and the QR code tags) with their stock scores.
+- The archiving period of deleted items maps to `archiveDeletedEmailsFor`, and the changed defaults of address book and calendar names and of the user Sieve limits adopt the v1.2 values.
+- Calendar colors and orders set over CalDAV (the Apple `calendar-color` and `calendar-order` properties) become the calendar color and sort order of the owner, which v1.2 serves to CalDAV and JMAP clients alike; a JMAP color or sort order already set is kept and the difference is reported. Rollback writes the calendar color and sort order back as these CalDAV properties, so CalDAV clients of v0.16 keep showing them.
+
+### Fixed
+- Rollback keeps a DMARC report record with an empty envelope sender instead of dropping the value as invalid.
+- `run`, `verify` and `rollback` no longer hang on a FoundationDB v1 store configured with `cluster`: the checks that the store is not the v0.16 store, and that rollback reads a v1 store, now read that setting instead of falling back to the default cluster file.
+
 ## [1.0.9] - 2026-11-29
 
 ### Fixed

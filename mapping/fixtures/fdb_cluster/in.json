@@ -1,0 +1,19 @@
+{
+  "objects": [
+    {
+      "key": "x:DataStore",
+      "value": {
+        "@type": "FoundationDb",
+        "clusterFile": "/etc/foundationdb/fdb.cluster",
+        "transactionTimeout": 5000
+      }
+    },
+    {
+      "key": "x:BlobStore",
+      "value": {
+        "@type": "FoundationDb",
+        "clusterFile": null
+      }
+    }
+  ]
+}

@@ -3,6 +3,7 @@ mod auth;
 mod encryption;
 mod misc;
 mod permissions;
+mod routing;
 
 pub(crate) use misc::report_strings;
 mod stores;
@@ -83,7 +84,7 @@ transforms! {
     OauthRegistration => "oauth_registration", Group, always: true, reverse: false, triggers: [];
     ClientIpSource => "client_ip_source", Group, always: false, reverse: true, triggers: ["clientIpSource", "forwardedHops"];
     Permissions => "permissions", Group, always: false, reverse: false, triggers: [];
-    DmarcEnvelopeFrom => "dmarc_envelope_from", Group, always: true, reverse: false, triggers: ["envelopeFrom"];
+    DmarcEnvelopeFrom => "dmarc_envelope_from", Group, always: true, reverse: true, triggers: ["envelopeFrom"];
     AcmeDescription => "acme_description", Group, always: true, reverse: true, triggers: ["description"];
     SearchFieldsFilter => "search_fields_filter", Property, always: false, reverse: true, triggers: ["indexEmailFields", "indexCalendarFields", "indexContactFields"];
     ExpressionRemovedVars => "expression_removed_vars", Property, always: false, reverse: false, triggers: [];
@@ -94,6 +95,9 @@ transforms! {
     PublicKeyEncryption => "public_key_encryption", Group, always: false, reverse: true, triggers: ["authenticatedEncryption", "strictKeyWrapEncoding"];
     OauthClientScopes => "oauth_client_scopes", Group, always: true, reverse: false, triggers: [];
     EmailCompression => "email_compression", Property, always: false, reverse: false, triggers: [];
+    FdbCluster => "fdb_cluster", Group, always: true, reverse: true, triggers: ["cluster"];
+    RelayAuth => "relay_auth", Group, always: true, reverse: true, triggers: ["auth"];
+    NetcupApiKey => "netcup_api_key", Group, always: false, reverse: false, triggers: [];
 }
 
 impl Transform {
@@ -159,8 +163,20 @@ impl Transform {
             (Transform::DmarcEnvelopeFrom, Direction::Forward) => {
                 misc::dmarc_envelope_from(w, src, out)
             }
+            (Transform::DmarcEnvelopeFrom, Direction::Reverse) => {
+                misc::dmarc_envelope_from_reverse(src, out)
+            }
             (Transform::AcmeDescription, Direction::Forward) => misc::acme_description(w, src, out),
             (Transform::AcmeDescription, Direction::Reverse) => misc::acme_description_reverse(src),
+            (Transform::FdbCluster, Direction::Forward) => {
+                routing::fdb_cluster_forward(w, src, out)
+            }
+            (Transform::FdbCluster, Direction::Reverse) => {
+                routing::fdb_cluster_reverse(w, src, out)
+            }
+            (Transform::RelayAuth, Direction::Forward) => routing::relay_auth_forward(w, src, out),
+            (Transform::RelayAuth, Direction::Reverse) => routing::relay_auth_reverse(w, src, out),
+            (Transform::NetcupApiKey, Direction::Forward) => routing::netcup_api_key(w, src, out),
             _ => Flow::Keep,
         }
     }

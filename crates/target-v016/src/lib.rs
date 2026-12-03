@@ -5,6 +5,7 @@
  */
 
 mod app_bundle;
+mod apple;
 mod changelog;
 mod claim;
 mod counters;

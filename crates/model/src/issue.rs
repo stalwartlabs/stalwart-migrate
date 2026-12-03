@@ -109,6 +109,7 @@ pub enum Explanation {
     DeadProperties,
     DisplayName,
     TimeZone(u32),
+    AppleCalendar(u32),
     DefaultAlert(u32, Box<str>),
     MailboxRole,
     Keyword(Box<str>),
@@ -130,6 +131,7 @@ impl Explanation {
             Explanation::DeadProperties => "deadProperties".into(),
             Explanation::DisplayName => "displayName".into(),
             Explanation::TimeZone(account_id) => format!("timeZone:{account_id}"),
+            Explanation::AppleCalendar(account_id) => format!("appleCalendar:{account_id}"),
             Explanation::DefaultAlert(account_id, id) => format!("defaultAlert:{account_id}:{id}"),
             Explanation::MailboxRole => "mailboxRole".into(),
             Explanation::Keyword(keyword) => format!("keyword:{keyword}"),
@@ -154,6 +156,7 @@ impl Explanation {
             "deadProperties" => Some(Explanation::DeadProperties),
             "displayName" => Some(Explanation::DisplayName),
             "timeZone" => tail.parse().ok().map(Explanation::TimeZone),
+            "appleCalendar" => tail.parse().ok().map(Explanation::AppleCalendar),
             "defaultAlert" => tail.split_once(':').and_then(|(account_id, id)| {
                 Some(Explanation::DefaultAlert(account_id.parse().ok()?, id.into()))
             }),

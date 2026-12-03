@@ -249,6 +249,12 @@
     },
     {
       "change": "default_inherited",
+      "key": "x:AddressBook",
+      "level": "info",
+      "path": "defaultDisplayName"
+    },
+    {
+      "change": "default_inherited",
       "key": "x:Bootstrap",
       "level": "info",
       "path": "dataStore/cacheSize"
@@ -303,6 +309,12 @@
     },
     {
       "change": "default_inherited",
+      "key": "x:Calendar",
+      "level": "info",
+      "path": "defaultDisplayName"
+    },
+    {
+      "change": "default_inherited",
       "key": "x:DmarcReportSettings",
       "level": "info",
       "path": "aggregateDkimSignDomain"
@@ -330,6 +342,12 @@
       "key": "x:DsnReportSettings",
       "level": "info",
       "path": "fromAddress"
+    },
+    {
+      "change": "default_inherited",
+      "key": "x:SieveUserInterpreter",
+      "level": "info",
+      "path": "maxStringLength"
     },
     {
       "change": "default_inherited",
@@ -1116,7 +1134,6 @@
       "key": "x:AddressBook",
       "source": "x:AddressBook",
       "value": {
-        "defaultDisplayName": "Stalwart Address Book",
         "defaultHrefName": "s1",
         "maxAddressBooks": 100,
         "maxContacts": 1,
@@ -1352,7 +1369,10 @@
         "requestTlsCertificate": true,
         "searchStore": {
           "@type": "FoundationDb",
-          "clusterFile": null,
+          "cluster": {
+            "@type": "File",
+            "path": null
+          },
           "datacenterId": "s9",
           "machineId": "s5",
           "transactionRetryDelay": null,
@@ -1390,7 +1410,6 @@
       "key": "x:Calendar",
       "source": "x:Calendar",
       "value": {
-        "defaultDisplayName": "Stalwart Calendar",
         "defaultHrefName": "default",
         "maxCalendars": 100,
         "maxEventNotifications": null,
@@ -1476,7 +1495,7 @@
       "key": "x:DataRetention",
       "source": "x:DataRetention",
       "value": {
-        "archiveDeletedItemsFor": null,
+        "archiveDeletedEmailsFor": null,
         "blobCleanupSchedule": {
           "@type": "Daily",
           "hour": 4,
@@ -2878,7 +2897,6 @@
         "maxScriptNameLength": 1002,
         "maxScriptSize": 1001,
         "maxScripts": 100,
-        "maxStringLength": 4096,
         "maxVarNameLength": 32,
         "maxVarSize": 4096,
         "protectedHeaders": {

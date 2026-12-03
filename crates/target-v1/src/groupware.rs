@@ -59,6 +59,7 @@ use types::{
 };
 
 use crate::{
+    apple::AppleCalendar,
     error::trc_error,
     mail::{acl_grants, issue},
     objects::write_object,
@@ -211,6 +212,7 @@ impl V1Target {
     ) -> model::Result<()> {
         let mut batch = self.import_batch(account_id);
         for record in records {
+            let (dead_properties, apple) = AppleCalendar::take(&record.dead_properties);
             let mut calendar = Calendar {
                 name: record.name.clone(),
                 preferences: record
@@ -226,6 +228,7 @@ impl V1Target {
                 created: record.created,
                 modified: record.modified,
             };
+            apple.apply(&mut calendar, account_id, record.document_id, outcome);
             let current = self
                 .existing(account_id, Collection::Calendar, record.document_id, mode)
                 .await?;
@@ -236,7 +239,7 @@ impl V1Target {
                     Collection::Calendar,
                     model::Collection::Calendar,
                     record.document_id,
-                    &record.dead_properties,
+                    &dead_properties,
                     None,
                     current.is_some(),
                     outcome,

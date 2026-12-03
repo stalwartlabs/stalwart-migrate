@@ -35,6 +35,7 @@ use types::{
 };
 
 use crate::{
+    apple::with_apple_properties,
     error::trc_error,
     mail::{acl_grants, issue, stored_parent},
     objects::{StoredArchive, delete_object, write_object},
@@ -244,7 +245,7 @@ impl V016Target {
                     .collect(),
                 acls: acl_grants(&record.acls),
                 supported_components: record.supported_components,
-                dead_properties: dead_property(&record.dead_properties),
+                dead_properties: dead_property(&with_apple_properties(record, account_id, outcome)),
                 created: record.created,
                 modified: record.modified,
             };

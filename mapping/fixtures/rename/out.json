@@ -29,6 +29,9 @@
       "source": "x:MtaRoute/d",
       "value": {
         "@type": "Relay",
+        "auth": {
+          "@type": "None"
+        },
         "host": "smtp.example.com",
         "name": "relay",
         "port": 25

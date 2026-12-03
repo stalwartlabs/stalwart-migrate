@@ -231,6 +231,12 @@
     },
     {
       "change": "default_inherited",
+      "key": "x:Calendar",
+      "level": "info",
+      "path": "defaultDisplayName"
+    },
+    {
+      "change": "default_inherited",
       "key": "x:DataStore",
       "level": "info",
       "path": "cacheSize"
@@ -558,6 +564,12 @@
       "key": "x:MtaQueueQuota/d",
       "level": "info",
       "path": "match"
+    },
+    {
+      "change": "transformed",
+      "key": "x:MtaRoute/b",
+      "level": "info",
+      "path": "auth"
     },
     {
       "change": "transformed",
@@ -1147,7 +1159,6 @@
       "key": "x:Calendar",
       "source": "x:Calendar",
       "value": {
-        "defaultDisplayName": "Stalwart Calendar",
         "defaultHrefName": "default",
         "maxAttendees": 100,
         "maxCalendars": 250,
@@ -1225,7 +1236,7 @@
       "source": "x:DataRetention",
       "value": {
         "archiveDeletedAccountsFor": 5,
-        "archiveDeletedItemsFor": 0,
+        "archiveDeletedEmailsFor": 0,
         "blobCleanupSchedule": {
           "@type": "Hourly",
           "minute": 5
@@ -1972,11 +1983,14 @@
       "value": {
         "@type": "Relay",
         "allowInvalidCerts": false,
-        "authSecret": {
-          "@type": "File",
-          "filePath": "s9"
+        "auth": {
+          "@type": "Basic",
+          "secret": {
+            "@type": "File",
+            "filePath": "s9"
+          },
+          "username": "s1"
         },
-        "authUsername": "s1",
         "description": null,
         "host": "s0",
         "implicitTls": true,

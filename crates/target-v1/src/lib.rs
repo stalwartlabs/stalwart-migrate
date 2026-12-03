@@ -5,6 +5,7 @@
  */
 
 mod app_bundle;
+mod apple;
 mod changelog;
 mod claim;
 mod counters;
@@ -36,8 +37,3 @@ mod writer;
 pub use paths::PathRewrite;
 pub use self_check::{ARCHIVED_ALIGNMENT, SelfCheckError, SelfCheckStage, self_check};
 pub use target::{TargetConfig, V1Target};
-
-#[cfg(feature = "foundation")]
-pub fn boot_foundationdb_network() -> Result<(), String> {
-    store::backend::foundationdb::FdbStore::boot_network()
-}

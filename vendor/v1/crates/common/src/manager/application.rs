@@ -133,17 +133,19 @@ impl WebApplications {
         self.routes.load().contains_key(prefix)
     }
 
+    pub fn is_application_client_id(&self, client_id: &str) -> bool {
+        self.applications
+            .load()
+            .iter()
+            .any(|app| app.oauth_client_id.as_deref() == Some(client_id))
+    }
+
     pub fn is_first_party_client(
         &self,
         client_id: &str,
         policy: Option<AppOriginPolicy<'_>>,
     ) -> bool {
-        if self
-            .applications
-            .load()
-            .iter()
-            .any(|app| app.oauth_client_id.as_deref() == Some(client_id))
-        {
+        if self.is_application_client_id(client_id) {
             return true;
         }
         let (Some(policy), Some(client_id)) = (policy, AppClientId::parse(client_id)) else {

@@ -213,6 +213,12 @@
     },
     {
       "change": "default_inherited",
+      "key": "x:AddressBook",
+      "level": "info",
+      "path": "defaultDisplayName"
+    },
+    {
+      "change": "default_inherited",
       "key": "x:Cache",
       "level": "info",
       "path": "dnsIpv6"
@@ -270,6 +276,12 @@
       "key": "x:Search",
       "level": "info",
       "path": "indexContactFields"
+    },
+    {
+      "change": "default_inherited",
+      "key": "x:SieveUserInterpreter",
+      "level": "info",
+      "path": "maxScriptSize"
     },
     {
       "change": "default_inherited",
@@ -490,6 +502,12 @@
       "key": "x:AiModel/b",
       "level": "info",
       "path": ""
+    },
+    {
+      "change": "transformed",
+      "key": "x:DataStore",
+      "level": "info",
+      "path": "cluster"
     },
     {
       "change": "transformed",
@@ -778,7 +796,6 @@
       "key": "x:AddressBook",
       "source": "x:AddressBook",
       "value": {
-        "defaultDisplayName": "Stalwart Address Book",
         "defaultHrefName": null,
         "maxAddressBooks": 1,
         "maxContacts": 5,
@@ -1191,7 +1208,10 @@
       "source": "x:DataStore",
       "value": {
         "@type": "FoundationDb",
-        "clusterFile": "s9",
+        "cluster": {
+          "@type": "File",
+          "path": "s9"
+        },
         "datacenterId": "s4",
         "machineId": "s3",
         "transactionRetryDelay": 1000,
@@ -2535,7 +2555,6 @@
         "maxOutMessages": 3,
         "maxRedirects": 1001,
         "maxScriptNameLength": 512,
-        "maxScriptSize": 102400,
         "maxScripts": null,
         "maxStringLength": 5,
         "maxVarNameLength": 1002,

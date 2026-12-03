@@ -107,9 +107,9 @@ async fn layout(store: &Store, definition: &DataStore) -> model::Result<Layout> 
         DataStore::PostgreSql(_) => POSTGRES_OBJECTS,
         DataStore::MySql(_) => MYSQL_OBJECTS,
         #[cfg(feature = "foundation")]
-        DataStore::FoundationDb(config) => {
+        DataStore::FoundationDb(_) => {
             return Ok(
-                match crate::fdb_probe::foreign_prefix(config, |byte| {
+                match crate::fdb_probe::foreign_prefix(store, |byte| {
                     Subspace::ALL.iter().any(|subspace| subspace.byte() == byte)
                 })
                 .await?

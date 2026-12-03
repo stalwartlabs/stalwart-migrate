@@ -62,7 +62,7 @@ enabled = "enable"
 resourceUrl = { transform = "webui_bundle" }
 
 [properties."x:ArchivedSieveScript"]
-content = "contents"
+content = { drop = true }
 
 [properties."x:AsnResource"]
 expires = "refreshInterval"
@@ -113,7 +113,11 @@ maxReportSize = { transform = "expression_removed_vars", params = { variables = 
 orgName = { transform = "expression_removed_vars", params = { variables = ["sender", "sender_domain", "rcpt", "recipients", "mx", "priority", "remote_ip", "local_ip", "retry_num", "notify_num", "expires_in", "last_status", "last_error", "queue_name", "queue_age", "received_from_ip", "received_via_port", "source", "size"] } }
 dkimSignDomain = { transform = "expression_removed_vars", params = { variables = ["rcpt_domain", "rcpt", "mx", "remote_ip", "local_ip", "retry_num", "notify_num", "expires_in", "last_status", "last_error", "queue_name", "queue_age", "received_from_ip", "received_via_port", "source", "size"] } }
 
+[properties."x:DataRetention"]
+archiveDeletedItemsFor = "archiveDeletedEmailsFor"
+
 [properties."x:DmarcTroubleshoot"]
+mailFrom = { convert = "compatible" }
 to = "rcptTo"
 
 [properties."x:DnsResolverCommon"]
@@ -235,7 +239,9 @@ pollingInterval = "pollInterval"
 pollingInterval = "pollInterval"
 
 [properties."x:DnsServerNetcup"]
-apiKey = "apiKeyId"
+apiKey = { transform = "netcup_api_key" }
+customerNumber = { transform = "netcup_api_key" }
+password = { transform = "netcup_api_key" }
 pollingInterval = "pollInterval"
 
 [properties."x:DnsServerNifcloud"]
@@ -339,6 +345,9 @@ enabled = "enable"
 [properties."x:Enterprise"]
 logoUrl = { to = "logo", convert = "compatible" }
 
+[properties."x:FoundationDbStore"]
+clusterFile = { transform = "fdb_cluster" }
+
 [properties."x:Http"]
 useXForwarded = { transform = "client_ip_source" }
 
@@ -399,6 +408,8 @@ timeoutData = "dataTimeout"
 
 [properties."x:MtaRouteRelay"]
 address = "host"
+authSecret = { transform = "relay_auth" }
+authUsername = { transform = "relay_auth" }
 
 [properties."x:MySqlStore"]
 timeout = "idleTimeout"
@@ -480,7 +491,7 @@ contents = { convert = "compatible" }
 trainFrequency = "trainInterval"
 
 [properties."x:SpamClassify"]
-envFrom = "mailFrom"
+envFrom = { to = "mailFrom", convert = "compatible" }
 envFromParameters = "mailFromParameters"
 envRcptTo = "rcptTo"
 
@@ -564,6 +575,9 @@ uid = { drop = true }
 
 [enums.SearchContactField]
 uid = { drop = true }
+
+[enums.SpamClassifyParameters]
+"bit8Mime - 8-bit MIME message content" = "bit8Mime"
 
 [enums.Permission]
 jmapPrincipalCreate = { drop = true }
@@ -715,6 +729,16 @@ sysTraceDestroy = { drop = true }
 # differ from the old default are always kept. "*" applies to every property of
 # the schema without an own entry. Old and new defaults are read from the schema
 # snapshots. The `changed_defaults` prompt can override every policy.
+[defaults."x:AddressBook"]
+defaultDisplayName = "inherit"
+
+[defaults."x:Calendar"]
+defaultDisplayName = "inherit"
+
+[defaults."x:SieveUserInterpreter"]
+maxScriptSize = "inherit"
+maxStringLength = "inherit"
+
 [defaults."x:Cache"]
 "*" = "inherit"
 dnsRbl = "inherit"
@@ -856,7 +880,7 @@ maxDelay = "inherit"
 # holds no SpamRule, so a migrated deployment keeps the tags of the rules release
 # it imported under v0.16. Transform spam_tag renames the tags whose stock name
 # changed and drops the tags v1 no longer emits; the final run adds every tag of
-# `added` (spam filter rules 3.0.3) that the migrated settings lack, with its
+# `added` (spam filter rules 3.0.5) that the migrated settings lack, with its
 # stock score. Existing tags keep their scores.
 [spam_tags]
 renamed = { DISPOSABLE_REPLYTO = "DISPOSABLE_REPLY_TO" }
@@ -897,5 +921,10 @@ DKIM2_PERMFAIL = 0.0
 DKIM2_REJECT = 1.0
 DKIM2_TEMPFAIL = 0.0
 FREEMAIL_BCC = 0.0
+HAS_QR_CODE = 0.5
+HTML_IMAGE_ONLY = 2.0
 MIME_LIMIT_EXCEEDED = 8.0
+QR_CODE_HTML = 3.0
+QR_CODE_NON_URL = 0.0
+QR_RCPT_IN_URL = 4.0
 URL_REDIRECTOR_INSECURE = 2.0

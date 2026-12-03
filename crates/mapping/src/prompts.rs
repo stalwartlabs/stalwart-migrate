@@ -50,6 +50,7 @@ prompt_ids! {
     EncryptionAtRest => "encryption_at_rest",
     OauthClientScopes => "oauth_client_scopes",
     ChangedDefaults => "changed_defaults",
+    NetcupApiKey => "netcup_api_key",
 }
 
 impl fmt::Display for PromptId {

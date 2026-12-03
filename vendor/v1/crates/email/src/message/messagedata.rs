@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::message::metadata::{ArchivedMessageMetadata, MetadataRow, MetadataStructure};
+use crate::{
+    cache::email::HAS_CUSTOM_KEYWORDS,
+    message::metadata::{ArchivedMessageMetadata, MetadataRow, MetadataStructure},
+};
 use common::{
     MessageUid, Server,
     config::mailstore::limits::{EmailLimitError, EmailLimits},
@@ -550,6 +553,26 @@ impl KeywordDiff {
             removed: 0,
             added_extra,
             removed_extra: Vec::new(),
+        }
+    }
+
+    pub fn keyword_bits(&self, keywords: u32) -> Option<u32> {
+        match self {
+            KeywordDiff::Replace(list) if keywords & HAS_CUSTOM_KEYWORDS == 0 => {
+                list.iter().try_fold(
+                    keywords & (SERVER_SET_KEYWORDS | !KEYWORD_BITS),
+                    |bits, keyword| keyword.id().ok().map(|id| bits | (1 << id)),
+                )
+            }
+            KeywordDiff::Patch {
+                added,
+                removed,
+                added_extra,
+                removed_extra,
+            } if added_extra.is_empty() && removed_extra.is_empty() => {
+                Some((keywords | (added & KEYWORD_BITS)) & !(removed & KEYWORD_BITS))
+            }
+            _ => None,
         }
     }
 

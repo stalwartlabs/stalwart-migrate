@@ -1,0 +1,39 @@
+{
+  "aborted": false,
+  "changes": [
+    {
+      "change": "transformed",
+      "key": "x:DataStore",
+      "level": "info",
+      "path": "cluster"
+    }
+  ],
+  "deferred": [],
+  "dropped": [],
+  "objects": [
+    {
+      "key": "x:BlobStore",
+      "source": "x:BlobStore",
+      "value": {
+        "@type": "FoundationDb",
+        "cluster": {
+          "@type": "File",
+          "path": null
+        }
+      }
+    },
+    {
+      "key": "x:DataStore",
+      "source": "x:DataStore",
+      "value": {
+        "@type": "FoundationDb",
+        "cluster": {
+          "@type": "File",
+          "path": "/etc/foundationdb/fdb.cluster"
+        },
+        "transactionTimeout": 5000
+      }
+    }
+  ],
+  "questions": []
+}

@@ -1,6 +1,6 @@
 [package]
 name = "services"
-version = "1.0.3"
+version = "1.2.3"
 edition = "2024"
 
 [dependencies]
@@ -40,6 +40,7 @@ compact_str.workspace = true
 [dev-dependencies]
 
 [features]
+exchange = ["common/exchange"]
 enterprise = ["store/enterprise", "common/enterprise", "coordinator/enterprise", "utils/enterprise", "trc/enterprise", "email/enterprise", "smtp/enterprise", "groupware/enterprise", "spam-filter/enterprise", "jmap_proto/enterprise", "registry/enterprise"]
 
 [lints]

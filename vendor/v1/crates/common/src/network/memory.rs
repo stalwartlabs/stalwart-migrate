@@ -11,6 +11,7 @@ use std::sync::{
 
 pub const MEMORY_STEP: u64 = 1024 * 1024;
 pub const MEMORY_RETRY_AFTER: u64 = 5;
+const RESERVATION_GRANULE: u64 = 64 * 1024;
 const CLASS_FLOOR_SHARE: u64 = 4;
 const SOFT_LIMIT_PERCENT: u64 = 75;
 
@@ -89,7 +90,7 @@ impl MemoryReservation {
             return true;
         }
 
-        let delta = (bytes - self.reserved).next_multiple_of(MEMORY_STEP);
+        let delta = (bytes - self.reserved).next_multiple_of(RESERVATION_GRANULE);
         let counter = self.budget.counter(self.class);
         let previous = counter.fetch_add(delta, Ordering::SeqCst);
         let other = self.budget.used(self.class.other());
@@ -137,7 +138,7 @@ impl MemoryReservation {
     }
 
     pub fn shrink_to(&mut self, bytes: u64) {
-        let keep = bytes.next_multiple_of(MEMORY_STEP);
+        let keep = bytes.next_multiple_of(RESERVATION_GRANULE);
         if keep < self.reserved {
             self.budget
                 .counter(self.class)

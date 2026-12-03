@@ -14,10 +14,11 @@ mod principal;
 mod quota;
 mod records;
 mod registry;
+mod schema;
 
 use std::path::Path;
 
-use ::registry::schema::structs::DataStore;
+use ::registry::schema::structs::{DataStore, FoundationDbCluster};
 use bytes::Bytes;
 use model::{
     AccountPointers, AccountRef, BlobHash, ChangeBounds, ChangeLogRecord, Changes, Collection,
@@ -36,6 +37,7 @@ pub use registry::{
     is_certificate as registry_object_is_certificate, is_stored as registry_object_is_stored,
     refreshed_on_start as registry_object_refreshed_on_start,
 };
+pub use schema::StoreSchema;
 
 pub type PathRewrite = Box<dyn Fn(&str) -> String + Send + Sync>;
 
@@ -165,7 +167,9 @@ fn rewrite_data_store(data_store: DataStore, rewrite: Option<&PathRewrite>) -> D
             DataStore::Sqlite(store)
         }
         DataStore::FoundationDb(mut store) => {
-            store.cluster_file = store.cluster_file.map(|file| rewrite(&file));
+            if let FoundationDbCluster::File(file) = &mut store.cluster {
+                file.path = file.path.as_deref().map(rewrite);
+            }
             DataStore::FoundationDb(store)
         }
         other => other,

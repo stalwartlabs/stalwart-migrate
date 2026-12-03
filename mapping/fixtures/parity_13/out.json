@@ -238,6 +238,13 @@
     },
     {
       "change": "dropped",
+      "key": "x:ArchivedItem/b",
+      "level": "warning",
+      "path": "content",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
       "key": "x:Directory/b",
       "level": "warning",
       "path": "requireScopes",
@@ -500,6 +507,12 @@
     },
     {
       "change": "transformed",
+      "key": "x:MetricsStore",
+      "level": "info",
+      "path": "cluster"
+    },
+    {
+      "change": "transformed",
       "key": "x:MtaExtensions",
       "level": "info",
       "path": "futureRelease"
@@ -527,6 +540,12 @@
       "key": "x:MtaOutboundStrategy",
       "level": "info",
       "path": "route"
+    },
+    {
+      "change": "transformed",
+      "key": "x:MtaRoute/b",
+      "level": "info",
+      "path": "auth"
     },
     {
       "change": "transformed",
@@ -611,6 +630,12 @@
       "key": "x:TlsReportSettings",
       "level": "info",
       "path": "fromName"
+    },
+    {
+      "change": "transformed",
+      "key": "x:TracingStore",
+      "level": "info",
+      "path": "cluster"
     }
   ],
   "deferred": [],
@@ -898,7 +923,6 @@
         "archivedAt": "2024-01-01T00:00:00Z",
         "archivedUntil": "2024-01-01T00:00:00Z",
         "blobId": "blob",
-        "contents": "s4",
         "status": "requestRestore"
       }
     },
@@ -1645,7 +1669,10 @@
       "source": "x:MetricsStore",
       "value": {
         "@type": "FoundationDb",
-        "clusterFile": "s5",
+        "cluster": {
+          "@type": "File",
+          "path": "s5"
+        },
         "datacenterId": "s8",
         "transactionRetryDelay": null,
         "transactionRetryLimit": 1000,
@@ -1885,10 +1912,13 @@
       "source": "x:MtaRoute/b",
       "value": {
         "@type": "Relay",
-        "authSecret": {
-          "@type": "File"
+        "auth": {
+          "@type": "Basic",
+          "secret": {
+            "@type": "File"
+          },
+          "username": "s6"
         },
-        "authUsername": "s6",
         "description": null,
         "host": "s3",
         "implicitTls": true,
@@ -2698,7 +2728,10 @@
       "source": "x:TracingStore",
       "value": {
         "@type": "FoundationDb",
-        "clusterFile": "s0",
+        "cluster": {
+          "@type": "File",
+          "path": "s0"
+        },
         "datacenterId": "s6",
         "machineId": null,
         "transactionRetryDelay": 1001,

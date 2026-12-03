@@ -231,6 +231,12 @@
     },
     {
       "change": "default_inherited",
+      "key": "x:SieveUserInterpreter",
+      "level": "info",
+      "path": "maxStringLength"
+    },
+    {
+      "change": "default_inherited",
       "key": "x:SpfReportSettings",
       "level": "info",
       "path": "fromAddress"
@@ -265,6 +271,13 @@
       "key": "x:DmarcReportSettings",
       "level": "warning",
       "path": "aggregateSubject",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:MtaRoute/b",
+      "level": "warning",
+      "path": "authUsername",
       "reason": "no equivalent in the target version"
     },
     {
@@ -870,7 +883,7 @@
         "authenticatedAs": "s5",
         "isTls": false,
         "mailFrom": "a@b.c",
-        "mailFromParameters": "bit8Mime - 8-bit MIME message content",
+        "mailFromParameters": "bit8Mime",
         "message": "s4",
         "rcptTo": {
           "a0": true,
@@ -1276,7 +1289,7 @@
       "source": "x:DataRetention",
       "value": {
         "archiveDeletedAccountsFor": 1001,
-        "archiveDeletedItemsFor": 1000,
+        "archiveDeletedEmailsFor": 1000,
         "blobCleanupSchedule": {
           "@type": "Daily",
           "hour": 4,
@@ -2073,7 +2086,9 @@
       "value": {
         "@type": "Relay",
         "allowInvalidCerts": false,
-        "authUsername": "s4",
+        "auth": {
+          "@type": "None"
+        },
         "description": "s0",
         "host": "s4",
         "name": "s8",
@@ -2542,7 +2557,6 @@
         "maxRedirects": 0,
         "maxScriptNameLength": 512,
         "maxScripts": 100,
-        "maxStringLength": 4096,
         "maxVarNameLength": 32,
         "protectedHeaders": {
           "a0": true,

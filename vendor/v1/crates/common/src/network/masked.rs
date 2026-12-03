@@ -1,15 +1,13 @@
 /*
  * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
  *
- * SPDX-License-Identifier: LicenseRef-SEL
- *
- * This file is subject to the Stalwart Enterprise License Agreement (SEL) and
- * is NOT open source software.
- *
+ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use crate::auth::DomainCache;
+use registry::schema::structs::MaskedEmail;
 use store::write::now;
-use utils::snowflake::SnowflakeIdGenerator;
+use utils::{DomainPart, snowflake::SnowflakeIdGenerator};
 
 pub struct MaskedAddress;
 
@@ -54,17 +52,37 @@ impl MaskedAddress {
             None
         }
     }
+
+    pub fn is_deliverable(entry: &MaskedEmail, local_part: &str, domain: &DomainCache) -> bool {
+        entry.enable
+            && entry
+                .email
+                .rsplit_once('@')
+                .is_some_and(|(entry_local, entry_domain)| {
+                    entry_local.eq_ignore_ascii_case(local_part)
+                        && entry_domain.to_ascii_domain().is_some_and(|entry_domain| {
+                            domain
+                                .names
+                                .iter()
+                                .any(|name| name.eq_ignore_ascii_case(&entry_domain))
+                        })
+                })
+            && entry
+                .expires_at
+                .is_none_or(|at| at.timestamp() > now() as i64)
+    }
 }
 
 fn base36_encode(mut n: u128) -> String {
     const CHARS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
-    let mut buf = Vec::with_capacity(25);
+    let mut buf = [0u8; 25];
+    let mut pos = buf.len();
     while n > 0 {
-        buf.push(CHARS[(n % 36) as usize]);
+        pos -= 1;
+        buf[pos] = CHARS[(n % 36) as usize];
         n /= 36;
     }
 
-    buf.reverse();
-    String::from_utf8(buf).unwrap()
+    buf[pos..].iter().map(|&b| char::from(b)).collect()
 }

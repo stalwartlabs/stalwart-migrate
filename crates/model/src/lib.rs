@@ -37,10 +37,10 @@ pub use global::{
     TelemetryKind, TelemetryRecord,
 };
 pub use groupware::{
-    AddressBookPreferencesRecord, AddressBookRecord, CalendarEventRecord,
-    CalendarPreferencesRecord, CalendarRecord, ChangedByRecord, ContactRecord, DavNameRecord,
-    DeadPropertyRecord, DeadPropertyTag, DefaultAlertRecord, EventNotificationRecord,
-    EventPreferencesRecord, FileNodeRecord, FileRecord, TimeZoneRecord,
+    APPLE_ICAL_NAMESPACE, AddressBookPreferencesRecord, AddressBookRecord, AppleCalendarProperty,
+    CalendarEventRecord, CalendarPreferencesRecord, CalendarRecord, ChangedByRecord, ContactRecord,
+    DavNameRecord, DeadPropertyRecord, DeadPropertyTag, DefaultAlertRecord,
+    EventNotificationRecord, EventPreferencesRecord, FileNodeRecord, FileRecord, TimeZoneRecord,
 };
 pub use ids::{BlobHash, Collection, LogCollection, MailboxUid};
 pub use issue::{Explanation, Issue, IssueKind, Rejection, Severity, Subject, WriteOutcome};

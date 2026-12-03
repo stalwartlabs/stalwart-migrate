@@ -14,6 +14,7 @@ mod keys;
 mod principal;
 mod records;
 mod registry;
+mod vacation;
 
 use std::{
     future::Future,
@@ -26,8 +27,8 @@ use ::registry::schema::structs::{self, DataStore};
 use bytes::Bytes;
 use model::{
     AccountPointers, AccountRef, BlobHash, ChangeLogRecord, Changes, Collection, Counters,
-    GlobalCategory, GlobalPage, LogCollection, LogRange, RecordPage, RegistryCounter,
-    RegistryEntries, RegistryRecord, ShareNotificationRecord, Source,
+    GlobalCategory, GlobalPage, LogCollection, LogRange, Pointer, RecordBatch, RecordPage,
+    RegistryCounter, RegistryEntries, RegistryRecord, ShareNotificationRecord, Source,
 };
 use store::{BlobStore, Store};
 use tokio::{
@@ -39,6 +40,7 @@ use crate::open::{OpenError, SCHEMA_VERSION, SourceScope, StoreSchema, open_data
 pub use error::trc_error;
 use global::{TelemetryConfig, TelemetryStores};
 use idle::IdleSqlite;
+use vacation::VacationScript;
 
 pub type PathRewrite = Box<dyn Fn(&str) -> String + Send + Sync>;
 
@@ -356,7 +358,17 @@ impl Source for V016Source {
         collection: Collection,
         since: u64,
     ) -> model::Result<Changes> {
-        changes::changes(&self.data(), account_id, collection, since).await
+        let data = self.data();
+        let mut changes = changes::changes(&data, account_id, collection, since).await?;
+        if let (Collection::SieveScript, Changes::Delta(delta)) = (collection, &mut changes)
+            && !delta.is_empty()
+        {
+            VacationScript::locate(&data, account_id)
+                .await?
+                .remap_changes(&data, account_id, delta)
+                .await?;
+        }
+        Ok(changes)
     }
 
     async fn changelog(
@@ -366,7 +378,14 @@ impl Source for V016Source {
         range: LogRange,
         limit: usize,
     ) -> model::Result<Vec<ChangeLogRecord>> {
-        changes::changelog(&self.data(), account_id, collection, range, limit).await
+        let data = self.data();
+        let mut records = changes::changelog(&data, account_id, collection, range, limit).await?;
+        if collection == LogCollection::SieveScript && !records.is_empty() {
+            VacationScript::locate(&data, account_id)
+                .await?
+                .remap_changelog(&mut records);
+        }
+        Ok(records)
     }
 
     async fn last_change_id(
@@ -385,7 +404,14 @@ impl Source for V016Source {
         after: Option<u32>,
         limit: usize,
     ) -> model::Result<RecordPage> {
-        records::scan(&self.data(), account_id, collection, after, limit).await
+        let data = self.data();
+        let mut page = records::scan(&data, account_id, collection, after, limit).await?;
+        if has_vacation(&page) {
+            VacationScript::locate(&data, account_id)
+                .await?
+                .remap_page(&mut page);
+        }
+        Ok(page)
     }
 
     async fn read(
@@ -394,7 +420,15 @@ impl Source for V016Source {
         collection: Collection,
         ids: &[u32],
     ) -> model::Result<RecordPage> {
-        records::read(&self.data(), account_id, collection, ids).await
+        let data = self.data();
+        if collection != Collection::SieveScript {
+            return records::read(&data, account_id, collection, ids).await;
+        }
+        let vacation = VacationScript::locate(&data, account_id).await?;
+        let mut page =
+            records::read(&data, account_id, collection, &vacation.source_ids(ids)).await?;
+        vacation.remap_page(&mut page);
+        Ok(page)
     }
 
     async fn share_notifications(
@@ -411,7 +445,14 @@ impl Source for V016Source {
     }
 
     async fn pointers(&self, account_id: u32) -> model::Result<AccountPointers> {
-        principal::pointers(&self.data(), account_id).await
+        let data = self.data();
+        let mut pointers = principal::pointers(&data, account_id).await?;
+        if let Pointer::Set(active @ Some(_)) = &mut pointers.active_script {
+            *active = VacationScript::locate(&data, account_id)
+                .await?
+                .remap_active(*active);
+        }
+        Ok(pointers)
     }
 
     async fn counters(&self, account_id: u32) -> model::Result<Counters> {
@@ -435,6 +476,10 @@ impl Source for V016Source {
         )
         .await
     }
+}
+
+fn has_vacation(page: &RecordPage) -> bool {
+    matches!(&page.batch, RecordBatch::SieveScript(list) if list.iter().any(|record| record.vacation.is_some()))
 }
 
 #[cfg(test)]

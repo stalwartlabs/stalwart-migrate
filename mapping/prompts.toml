@@ -281,6 +281,18 @@ fields = [
   { name = "token_file", label = "Federated token file", kind = "string", required = true, when = { field = "mode", equals = "WorkloadIdentity" } },
 ]
 
+[prompt.netcup_api_key]
+section = "other"
+scope = "instance"
+trigger = "DnsServer Netcup entries (transform netcup_api_key)"
+objects = ["x:DnsServer"]
+title = "Netcup DNS API key"
+v016 = "The Netcup DNS provider authenticated with a customer number, an API key and an API password."
+v1 = "v1 uses netcup's key-only REST API, which manages CloudDNS domains only and authenticates with a CloudDNS API key. The old credentials cannot be used with it."
+fields = [
+  { name = "api_key", label = "CloudDNS API key", kind = "secret", required = true },
+]
+
 [prompt.in_memory_cluster]
 section = "other"
 scope = "instance"

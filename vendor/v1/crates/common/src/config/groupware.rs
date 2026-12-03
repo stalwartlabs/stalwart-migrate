@@ -17,6 +17,8 @@ use std::str::FromStr;
 use store::registry::bootstrap::Bootstrap;
 use utils::template::Template;
 
+pub const DISPLAY_NAME_ACCOUNT: &str = "{account}";
+
 #[derive(Debug, Clone, Default)]
 pub struct GroupwareConfig {
     // DAV settings
@@ -34,6 +36,7 @@ pub struct GroupwareConfig {
     pub max_calendars_per_event: usize,
     pub max_expanded_query_duration: u64,
     pub max_availability_duration: u64,
+    pub share_free_busy: bool,
     pub availability_rate: Option<Rate>,
     pub max_attachments_size: usize,
     pub default_calendar_name: Option<String>,
@@ -67,6 +70,7 @@ pub struct GroupwareConfig {
     // Sharing settings
     pub max_shares_per_item: usize,
     pub allow_directory_query: bool,
+    pub list_mailing_lists: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
@@ -135,6 +139,7 @@ impl GroupwareConfig {
                 .into_inner()
                 .as_secs(),
             max_availability_duration: calendar.max_availability_duration.into_inner().as_secs(),
+            share_free_busy: calendar.share_free_busy,
             availability_rate: calendar.availability_rate_limit,
             max_attachments_size: calendar.max_attachments_size as usize,
             max_vcard_size: book.max_v_card_size as usize,
@@ -178,6 +183,7 @@ impl GroupwareConfig {
             },
             max_shares_per_item: share.max_shares as usize,
             allow_directory_query: share.allow_directory_queries,
+            list_mailing_lists: share.allow_directory_queries && share.list_mailing_lists,
             itip_http_rsvp_expiration: sched.http_rsvp_link_expiry.into_inner().as_secs(),
             itip_template: Template::parse(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),

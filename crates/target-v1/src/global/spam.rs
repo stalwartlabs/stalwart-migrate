@@ -28,6 +28,8 @@ fn blob_backend(inner: Option<ObjectInner>) -> Option<&'static str> {
             BlobStore::Default => None,
             #[cfg(feature = "enterprise")]
             BlobStore::Sharded(_) => Some("sharded"),
+            #[cfg(feature = "enterprise")]
+            BlobStore::Mirrored(_) => Some("mirrored"),
             BlobStore::S3(_) => Some("S3"),
             BlobStore::Azure(_) => Some("Azure"),
             BlobStore::FileSystem(_) => Some("file system"),

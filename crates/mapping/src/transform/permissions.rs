@@ -71,7 +71,7 @@ impl RoleKind {
             "unlimitedUploads" => SUPERUSER,
             "liveMetrics" => SUPERUSER,
             "liveTracing" => SUPERUSER,
-            "fetchAnyBlob" => SUPERUSER | TENANT,
+            "fetchAnyBlob" => SUPERUSER,
             "liveDeliveryTest" => SUPERUSER | TENANT,
             "sysSymmetricKeyDestroy" => 0,
         ) {
@@ -99,17 +99,24 @@ const GROUP: u8 = RoleKind::Group.bit();
 const TENANT: u8 = RoleKind::Tenant.bit();
 const SUPERUSER: u8 = RoleKind::Superuser.bit();
 
+const WITHDRAWN: &[(&str, u8)] = &[("fetchAnyBlob", TENANT)];
+
 const MEMBER_PREFIXES: &[&str] = &["jmap", "imap", "pop3", "calendar", "email", "dav", "sieve"];
 const SELF_SERVICE_PREFIXES: &[&str] = &[
     "sysMaskedEmail",
     "sysArchivedItem",
     "sysAccountSettings",
+    "sysCalendarSettings",
     "sysPublicKey",
+    "sysMailRule",
+    "sysBlockedSender",
+    "sysSafeSender",
 ];
 const CREDENTIAL_PREFIXES: &[&str] = &[
     "sysAccountPassword",
     "sysApiKey",
     "sysAppPassword",
+    "sysPasskey",
     "sysOAuthGrant",
 ];
 const TENANT_PREFIXES: &[&str] = &[
@@ -308,6 +315,19 @@ fn complete_default_role<'s>(
             }
         }
         let reason = format!("completed with the v1 {} role defaults", kind.label());
+        report(w, &reason, added);
+        for &(permission, from) in WITHDRAWN {
+            if from & kind.bit() != 0
+                && RoleKind::kinds_of(permission) & kinds == 0
+                && members.remove(permission).is_some()
+            {
+                added.push(permission);
+            }
+        }
+        let reason = format!(
+            "removed what the v1 {} role default no longer holds",
+            kind.label()
+        );
         report(w, &reason, added);
     }
     completed

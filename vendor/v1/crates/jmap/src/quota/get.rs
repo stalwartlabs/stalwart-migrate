@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use super::{QUOTA_RESOURCE_TYPE, QUOTA_SCOPE, QUOTA_TYPES};
 use common::{Server, auth::AccessToken};
 use jmap_proto::{
     method::get::{GetRequest, GetResponse},
@@ -13,7 +14,7 @@ use jmap_proto::{
 use jmap_tools::{Map, Value};
 use std::future::Future;
 use trc::AddContext;
-use types::{id::Id, type_state::DataType};
+use types::id::Id;
 
 pub trait QuotaGet: Sync + Send {
     fn quota_get(
@@ -73,24 +74,21 @@ impl QuotaGet for Server {
             for property in &properties {
                 let value = match property {
                     QuotaProperty::Id => Value::Element(id.into()),
-                    QuotaProperty::ResourceType => "octets".to_string().into(),
+                    QuotaProperty::ResourceType => QUOTA_RESOURCE_TYPE.to_string().into(),
                     QuotaProperty::Used => {
                         (self.get_used_quota_account(account_id).await?.max(0) as u64).into()
                     }
                     QuotaProperty::HardLimit => account.disk_quota().into(),
-                    QuotaProperty::Scope => "account".to_string().into(),
+                    QuotaProperty::Scope => QUOTA_SCOPE.to_string().into(),
                     QuotaProperty::Name => account.name().to_string().into(),
                     QuotaProperty::Description => {
                         account.description.as_ref().map(|s| s.to_string()).into()
                     }
-                    QuotaProperty::Types => vec![
-                        Value::Element(QuotaValue::Types(DataType::Email)),
-                        Value::Element(QuotaValue::Types(DataType::SieveScript)),
-                        Value::Element(QuotaValue::Types(DataType::FileNode)),
-                        Value::Element(QuotaValue::Types(DataType::CalendarEvent)),
-                        Value::Element(QuotaValue::Types(DataType::ContactCard)),
-                    ]
-                    .into(),
+                    QuotaProperty::Types => QUOTA_TYPES
+                        .iter()
+                        .map(|typ| Value::Element(QuotaValue::Types(*typ)))
+                        .collect::<Vec<_>>()
+                        .into(),
 
                     _ => Value::Null,
                 };

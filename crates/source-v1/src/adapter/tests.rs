@@ -16,8 +16,8 @@ use model::{
     EventNotificationRecord, EventPreferencesRecord, FileNodeRecord, FileRecord, IdentityRecord,
     LogChanges, LogCollection, LogEntry, LogRange, MailboxRecord, MailboxUid,
     ParticipantIdentitiesRecord, ParticipantIdentityRecord, Pointer, PushRecord, RecordBatch,
-    RegistryKey, RegistryRecord, ShareNotificationRecord, SieveRecord, Source, SubmissionRecord,
-    Target, TimeZoneRecord, VacationRecord, VanishedRecord, WriteMode,
+    RegistryKey, RegistryRecord, Severity, ShareNotificationRecord, SieveRecord, Source,
+    SubmissionRecord, Target, TimeZoneRecord, VacationRecord, VanishedRecord, WriteMode,
 };
 use registry::schema::structs::{DataStore, RocksDbStore};
 use serde_json::json;
@@ -75,7 +75,14 @@ async fn upsert(target: &V1Target, batch: RecordBatch) {
         .upsert(ACCOUNT_ID, &batch, WriteMode::Create)
         .await
         .expect("upsert");
-    assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+    assert!(
+        outcome
+            .issues
+            .iter()
+            .all(|issue| issue.severity == Severity::Info),
+        "{:?}",
+        outcome.issues
+    );
 }
 
 async fn scan(source: &V1Source, collection: Collection) -> RecordBatch {
@@ -172,11 +179,7 @@ fn calendar() -> CalendarRecord {
             grants: 1,
         }],
         supported_components: 3,
-        dead_properties: DeadPropertyRecord(dead(
-            "calendar-color",
-            "http://apple.com/ns/ical/",
-            "#FF0000",
-        )),
+        dead_properties: DeadPropertyRecord(dead("notes", "urn:example:ns", "office")),
         created: 1_600_000_000,
         modified: 1_600_000_500,
     }
@@ -412,7 +415,7 @@ async fn source_reads_what_the_target_wrote() {
     };
     upsert(&target, RecordBatch::Identity(vec![identity.clone()])).await;
     let sieve = SieveRecord {
-        document_id: 2,
+        document_id: 0,
         name: "vacation".into(),
         blob_hash: hash(SCRIPT),
         size: SCRIPT.len() as u32,
@@ -612,13 +615,14 @@ async fn source_reads_what_the_target_wrote() {
     };
     assert_eq!(scripts.len(), 1);
     assert_eq!(scripts[0].name, sieve.name);
+    assert_eq!(scripts[0].document_id, 0);
     assert_eq!(scripts[0].vacation, sieve.vacation);
     let raw = source
         .read_blob(&scripts[0].blob_hash)
         .await
         .expect("blob")
         .expect("script blob");
-    assert_eq!(&raw[..], SCRIPT);
+    assert!(raw.windows(8).any(|window| window == b"vacation"));
     assert_eq!(
         scan(&source, Collection::Calendar).await,
         RecordBatch::Calendar(vec![calendar()])
