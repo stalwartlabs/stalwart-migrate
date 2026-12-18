@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -40,7 +40,7 @@ enum Event {
     TrainSpamClassifier,
     RenewNodeIdLease,
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     InternalMetrics,
@@ -57,7 +57,7 @@ struct Queue {
 }
 
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 const METRIC_ALERTS_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -122,7 +122,7 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
             queue.schedule(Instant::now(), Event::CalculateMetrics);
 
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
 
             // Enterprise Edition license management
@@ -145,7 +145,7 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
         }
 
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         // Metrics history
         #[cfg(feature = "enterprise")]
@@ -258,7 +258,7 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
                             let elapsed = Instant::now();
                             if server.core.network.roles.metrics_calculate {
                                 // SPDX-SnippetBegin
-                                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                                 // SPDX-License-Identifier: LicenseRef-SEL
                                 #[cfg(feature = "enterprise")]
                                 if server.is_enterprise_edition() {
@@ -360,7 +360,7 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
                     }
 
                     // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                     // SPDX-License-Identifier: LicenseRef-SEL
                     #[cfg(feature = "enterprise")]
                     Event::InternalMetrics => {
@@ -534,7 +534,7 @@ impl Event {
             Event::TrainSpamClassifier => "trainSpamClassifier",
             Event::RenewNodeIdLease => "renewNodeIdLease",
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <info@stalwartlabs.com>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <info@stalwartlabs.com>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Event::InternalMetrics => "internalMetrics",

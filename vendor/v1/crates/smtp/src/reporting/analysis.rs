@@ -1,11 +1,11 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use ahash::AHashSet;
@@ -29,7 +29,7 @@ use std::{
 use store::write::{BatchBuilder, now};
 use trc::IncomingReportEvent;
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use types::id::Id;
@@ -325,7 +325,7 @@ impl AnalyzeReport for Server {
                                 to: to.into(),
                                 subject,
                                 // SPDX-SnippetBegin
-                                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                                 // SPDX-License-Identifier: LicenseRef-SEL
                                 #[cfg(feature = "enterprise")]
                                 member_tenant_id: None,
@@ -335,7 +335,7 @@ impl AnalyzeReport for Server {
                                 report: report.into(),
                             };
                             // SPDX-SnippetBegin
-                            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                             // SPDX-License-Identifier: LicenseRef-SEL
                             #[cfg(feature = "enterprise")]
                             {
@@ -358,7 +358,7 @@ impl AnalyzeReport for Server {
                                 to: to.into(),
                                 subject,
                                 // SPDX-SnippetBegin
-                                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                                 // SPDX-License-Identifier: LicenseRef-SEL
                                 #[cfg(feature = "enterprise")]
                                 member_tenant_id: None,
@@ -368,7 +368,7 @@ impl AnalyzeReport for Server {
                                 report: report.into(),
                             };
                             // SPDX-SnippetBegin
-                            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                             // SPDX-License-Identifier: LicenseRef-SEL
                             #[cfg(feature = "enterprise")]
                             {
@@ -391,7 +391,7 @@ impl AnalyzeReport for Server {
                                 to: to.into(),
                                 subject,
                                 // SPDX-SnippetBegin
-                                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                                 // SPDX-License-Identifier: LicenseRef-SEL
                                 #[cfg(feature = "enterprise")]
                                 member_tenant_id: None,
@@ -401,7 +401,7 @@ impl AnalyzeReport for Server {
                                 report: report.into(),
                             };
                             // SPDX-SnippetBegin
-                            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                             // SPDX-License-Identifier: LicenseRef-SEL
                             #[cfg(feature = "enterprise")]
                             {
@@ -436,7 +436,7 @@ impl AnalyzeReport for Server {
 }
 
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 async fn tenant_ids(server: &Server, domains: AHashSet<&str>) -> Option<Id> {

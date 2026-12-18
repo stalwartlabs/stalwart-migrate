@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
 
 #
-# SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+# SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 #
 # SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
 #

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -27,7 +27,7 @@ impl Task {
             Task::TlsReport(task) => task.status = status,
             Task::DmarcReportWindow(task) | Task::TlsReportWindow(task) => task.status = status,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Task::RestoreArchivedItem(task) => task.status = status,
@@ -40,7 +40,7 @@ impl Task {
             Task::DkimManagement(task) => task.status = status,
             Task::DnsManagement(task) => task.status = status,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Task::TenantMaintenance(task) => task.status = status,
@@ -61,7 +61,7 @@ impl Task {
             Task::TlsReport(task) => &task.status,
             Task::DmarcReportWindow(task) | Task::TlsReportWindow(task) => &task.status,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Task::RestoreArchivedItem(task) => &task.status,
@@ -74,7 +74,7 @@ impl Task {
             Task::DkimManagement(task) => &task.status,
             Task::DnsManagement(task) => &task.status,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Task::TenantMaintenance(task) => &task.status,
@@ -114,7 +114,7 @@ impl Task {
             Task::DmarcReportWindow(_) => Permission::TaskDmarcReportWindow,
             Task::TlsReportWindow(_) => Permission::TaskTlsReportWindow,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Task::RestoreArchivedItem(_) => Permission::TaskRestoreArchivedItem,
@@ -127,7 +127,7 @@ impl Task {
             Task::DkimManagement(_) => Permission::TaskDkimManagement,
             Task::DnsManagement(_) => Permission::TaskDnsManagement,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Task::TenantMaintenance(_) => Permission::TaskTenantMaintenance,
@@ -150,7 +150,7 @@ impl Task {
                 Some((task.maintenance_type.to_id(), task.account_id.id()))
             }
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Task::TenantMaintenance(task) => {
@@ -171,7 +171,7 @@ impl Task {
                     _,
                 ) => Some((task.maintenance_type.to_id(), u64::MAX)),
                 // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                 // SPDX-License-Identifier: LicenseRef-SEL
                 #[cfg(feature = "enterprise")]
                 (TaskStoreMaintenanceType::RepairBlobMirror, _) => {
