@@ -369,7 +369,7 @@ async fn read_replicas_are_not_used_by_the_target() {
     let data = b"stored on the primary";
     let hash = model::BlobHash(*store::blake3::hash(data).as_bytes());
     target
-        .put_blob(&hash, bytes::Bytes::from_static(data))
+        .put_blob(&hash, bytes::Bytes::from_static(data), model::Seen::Unknown)
         .await
         .expect("put blob");
     assert_eq!(

@@ -28,6 +28,7 @@ jmap = { path = "../../vendor/v016/crates/jmap" }
 registry = { path = "../../vendor/v016/crates/registry" }
 smtp = { path = "../../vendor/v016/crates/smtp" }
 store = { path = "../../vendor/v016/crates/store" }
+tokio = { version = "1.53", features = ["sync", "time"] }
 trc = { path = "../../vendor/v016/crates/trc" }
 types = { path = "../../vendor/v016/crates/types" }
 utils = { path = "../../vendor/v016/crates/utils" }
@@ -59,6 +60,7 @@ enterprise = [
 workspace = true
 
 [dev-dependencies]
+source-v1 = { workspace = true }
 rusqlite = { version = "0.43", features = ["bundled"] }
 source-v016 = { path = "../source-v016", features = ["testkit"] }
 tempfile = "3.27"

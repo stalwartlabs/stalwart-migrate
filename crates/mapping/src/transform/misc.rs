@@ -2,14 +2,17 @@ use serde_json::{Map, Value};
 
 use super::string;
 use crate::{
-    engine::{Flow, Move, Walker, expression_mentions},
+    engine::{Direction, Flow, Move, SourceObject, Walker, expression_mentions},
     prompts::PromptId,
-    report::{Change, DropReason, WEBUI_CUSTOM_BUNDLE},
+    report::{Change, DISABLED_DOMAIN, DropReason, RESERVED_URL_PREFIX, WEBUI_CUSTOM_BUNDLE},
     schema::{Type, TypeDef},
     transform::Transform,
 };
 
 const FILE_STORAGE: &str = "x:FileStorage";
+const DOMAIN: &str = "x:Domain";
+const DOMAIN_NAME: &str = "name";
+const DOMAIN_ENABLED: &str = "isEnabled";
 const PEER: &str = "peer";
 const SPAM_TAG: &str = "tag";
 const ACME_DESCRIPTION: &str = "description";
@@ -214,6 +217,41 @@ pub(super) fn webui_bundle(
     flow
 }
 
+pub(super) fn app_url_prefix(
+    w: &mut Walker,
+    name: &str,
+    ty: &TypeDef,
+    mut value: Value,
+    out: &mut Map<String, Value>,
+) -> Flow {
+    let reserved = value
+        .as_object()
+        .into_iter()
+        .flat_map(Map::keys)
+        .filter(|prefix| {
+            hashify::set_ignore_case!(
+                prefix.trim_matches('/').as_bytes(),
+                "book",
+                "poll",
+                "video",
+                "rsvp",
+            )
+        });
+    for prefix in reserved {
+        w.report.push(
+            w.key,
+            w.path.as_str(),
+            Change::Transformed {
+                transform: RESERVED_URL_PREFIX,
+                detail: format!("{prefix} is reserved by v1 for its own pages, so the application needs another URL prefix"),
+            },
+        );
+    }
+    let flow = w.walk_value(ty, &mut value);
+    out.insert(name.to_string(), value);
+    flow
+}
+
 pub(super) fn spam_tag(w: &mut Walker, mut value: Value) -> Option<Value> {
     let session = w.session;
     let tags = &session.rules.spam_tags;
@@ -346,6 +384,53 @@ pub(super) fn acme_description(
 pub(super) fn acme_description_reverse(src: &mut Map<String, Value>) -> Flow {
     src.remove(ACME_DESCRIPTION);
     Flow::Keep
+}
+
+pub(crate) fn disabled_domains(direction: Direction, inputs: &[SourceObject]) -> Vec<Value> {
+    if direction == Direction::Reverse {
+        return Vec::new();
+    }
+    inputs
+        .iter()
+        .filter(|input| {
+            &*input.key.object == DOMAIN
+                && input.value.get(DOMAIN_ENABLED) == Some(&Value::Bool(false))
+        })
+        .map(|input| {
+            input
+                .value
+                .get(DOMAIN_NAME)
+                .cloned()
+                .unwrap_or_else(|| Value::String(input.key.to_string()))
+        })
+        .collect()
+}
+
+pub(crate) fn convert_disabled_domain(w: &mut Walker, fields: &str, map: &mut Map<String, Value>) {
+    if fields != DOMAIN || w.direction() == Direction::Reverse {
+        return;
+    }
+    let Some(enabled) = map
+        .get_mut(DOMAIN_ENABLED)
+        .filter(|enabled| **enabled == Value::Bool(false))
+    else {
+        return;
+    };
+    let detail = if w.ask_global(PromptId::DisabledDomains).str("action") == Some("keep") {
+        "kept disabled as answered: v0.16 ignored this setting, v1 refuses mail and sign-ins for the domain"
+    } else {
+        *enabled = Value::Bool(true);
+        "migrated as enabled as answered: v0.16 ignored that the domain was disabled"
+    };
+    let path = w.path.child(DOMAIN_ENABLED);
+    w.report.push(
+        w.key,
+        &path,
+        Change::Transformed {
+            transform: DISABLED_DOMAIN,
+            detail: detail.into(),
+        },
+    );
 }
 
 pub(crate) fn report_required(fields: &str) -> Option<&'static [&'static str]> {

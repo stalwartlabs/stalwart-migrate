@@ -8,7 +8,7 @@ use crate::api::metadata::{
     MetadataAccess, MetadataPatches, MetadataPreload, MetadataTarget, MetadataType, MetadataWriter,
     NewMetadata, ObjectMetadata, PreparedMetadata, is_empty_update, reject_uncommitted,
 };
-use crate::api::pending_creates::PendingCreates;
+use crate::api::{attempt::SetAttempt, pending_creates::PendingCreates};
 use crate::blob::embedded::EmbeddedExport;
 use crate::calendar_event::{
     CalendarSyntheticId, EventMainComponent, EventValue, JSCalendarEntries, UidIndex,
@@ -59,11 +59,13 @@ use groupware::{
         CalendarEvent, CalendarEventContent, CalendarEventData, EVENT_DRAFT, EVENT_HIDE_ATTENDEES,
         EVENT_INVITE_OTHERS, EVENT_INVITE_SELF,
         alerts::{DefaultAlertsResolver, DefaultAlertsView, ICalendarDefaultAlerts},
+        attendee_view::AttendeeView,
         expand::{CalendarEventExpansion, ComponentRecurrenceId, RecurrenceKey, resolve_local},
         identity::{CalendarAddresses, ParticipantIdentityAddresses},
         index::ICalendarObjectUid,
         itip::ItipSendStatus,
         notification::{NotificationAudience, may_have_viewers},
+        participants::AttendeeCount,
         privacy::{EventPrivacy, EventViewer},
         rights::{EventAcl, EventChanges},
         schedule::{AlarmTasks, EventAlarmScheduler, EventAlarmUsers},
@@ -114,6 +116,14 @@ pub trait CalendarEventSet: Sync + Send {
         access_token: &AccessToken,
         session: &HttpSessionData,
         using: CapabilityIds,
+    ) -> impl Future<Output = trc::Result<SetResponse<calendar_event::CalendarEvent>>> + Send;
+
+    fn apply_calendar_event_set(
+        &self,
+        request: SetRequest<'_, calendar_event::CalendarEvent>,
+        access_token: &AccessToken,
+        using: CapabilityIds,
+        attempt: SetAttempt,
     ) -> impl Future<Output = trc::Result<SetResponse<calendar_event::CalendarEvent>>> + Send;
 
     fn create_calendar_event(
@@ -183,21 +193,65 @@ const DEFAULTED_FLAGS: [JSCalendarProperty<Id>; 5] = [
 impl CalendarEventSet for Server {
     async fn calendar_event_set(
         &self,
-        mut request: SetRequest<'_, calendar_event::CalendarEvent>,
+        request: SetRequest<'_, calendar_event::CalendarEvent>,
         access_token: &AccessToken,
         _session: &HttpSessionData,
         using: CapabilityIds,
     ) -> trc::Result<SetResponse<calendar_event::CalendarEvent>> {
+        let has_client_uids = request
+            .create
+            .iter()
+            .flat_map(|create| create.values())
+            .any(|object| {
+                matches!(
+                    object.as_object_and_get(&Key::Property(JSCalendarProperty::Uid)),
+                    Some(Value::Str(_))
+                )
+            });
+        if !has_client_uids {
+            return self
+                .apply_calendar_event_set(request, access_token, using, SetAttempt::Single)
+                .await;
+        }
+
+        let retry = request.clone();
+        match self
+            .apply_calendar_event_set(request, access_token, using, SetAttempt::First)
+            .await
+        {
+            Err(err) if err.is_assertion_failure() => {
+                self.apply_calendar_event_set(retry, access_token, using, SetAttempt::Retry)
+                    .await
+            }
+            result => result,
+        }
+    }
+
+    async fn apply_calendar_event_set(
+        &self,
+        mut request: SetRequest<'_, calendar_event::CalendarEvent>,
+        access_token: &AccessToken,
+        using: CapabilityIds,
+        attempt: SetAttempt,
+    ) -> trc::Result<SetResponse<calendar_event::CalendarEvent>> {
         let account_id = request.account_id.document_id();
         let metadata = ObjectMetadata::new(self, access_token, using, MetadataType::CalendarEvent);
         let sampled = metadata.viewer_change_id(self, account_id).await?;
-        let cache = self
-            .fetch_groupware_resources(
+        let cache = if attempt.reads_current() {
+            self.fetch_current_groupware_resources(
                 access_token.account_id(),
                 account_id,
                 SyncCollection::Calendar,
             )
-            .await?;
+            .await?
+        } else {
+            self.fetch_groupware_resources(
+                access_token.account_id(),
+                account_id,
+                SyncCollection::Calendar,
+            )
+            .await?
+        };
         let account_info = self
             .account_info(account_id)
             .await
@@ -714,8 +768,8 @@ impl CalendarEventSet for Server {
                     .removed_calendar_ids(calendar_event.inner)
                     .next()
                     .is_some();
-            if is_calendar_ids_changed
-                && let Err(err) = moved_uid_index
+            let uid_releases = if is_calendar_ids_changed {
+                match moved_uid_index
                     .assert_is_unique(
                         self,
                         account_id,
@@ -725,10 +779,16 @@ impl CalendarEventSet for Server {
                         &destroy_events,
                     )
                     .await?
-            {
-                update.fail(&mut response, err);
-                continue 'update;
-            }
+                {
+                    Ok(uid_releases) => uid_releases,
+                    Err(err) => {
+                        update.fail(&mut response, err);
+                        continue 'update;
+                    }
+                }
+            } else {
+                Vec::new()
+            };
             let is_metadata_changed = is_calendar_ids_changed
                 || (calendar_event.inner.flags.to_native() ^ new_calendar_event.flags)
                     & EVENT_METADATA_FLAGS
@@ -925,6 +985,7 @@ impl CalendarEventSet for Server {
                     .groupware
                     .max_ical_attendees_per_instance
                     .saturating_sub(hidden_additions.map_or(0, |additions| additions.ignored)),
+                Some(&previous_event),
             ) {
                 update.fail(&mut response, err);
                 continue 'update;
@@ -974,6 +1035,31 @@ impl CalendarEventSet for Server {
                     );
                     continue 'update;
                 }
+            }
+            if (new_calendar_event
+                .added_calendar_ids(calendar_event.inner)
+                .next()
+                .is_some()
+                || new_calendar_event
+                    .removed_calendar_ids(calendar_event.inner)
+                    .next()
+                    .is_some())
+                && AttendeeView::is_widened_by_refiling(
+                    calendar_event.inner.flags.to_native(),
+                    EventViewer::new(is_owner),
+                    &cache,
+                    access_token,
+                    calendar_event.inner.calendar_ids(),
+                    new_calendar_event.calendar_ids(),
+                )
+            {
+                update.fail(
+                    &mut response,
+                    SetError::forbidden().with_description(
+                        "Moving this event would reveal participants hidden from you.",
+                    ),
+                );
+                continue 'update;
             }
 
             // Check size and quota
@@ -1337,6 +1423,9 @@ impl CalendarEventSet for Server {
             if let Some(prepared) = prepared_metadata {
                 context.metadata.write(prepared, document_id, &mut batch)?;
             }
+            for release in &uid_releases {
+                release.write(&mut batch, account_id, &calendar_event.inner.uid);
+            }
             new_calendar_event
                 .update_full(
                     new_content,
@@ -1583,8 +1672,10 @@ impl CalendarEventSet for Server {
 
         // Write changes
         if !batch.is_empty() {
+            let atomic = !batch.has_commit_points();
             let assigned_ids = match context.metadata.commit(self, batch).await {
                 Ok(assigned_ids) => assigned_ids,
+                Err(err) if attempt.propagates(&err, atomic) => return Err(err),
                 Err(err) if err.is_assertion_failure() => {
                     reject_uncommitted(
                         &mut response,
@@ -1790,14 +1881,16 @@ impl CalendarEventSet for Server {
             clamp_created(&mut ical, now);
         }
 
-        if let Err(err) =
-            assert_participants_limit(&ical, self.core.groupware.max_ical_attendees_per_instance)
-        {
+        if let Err(err) = assert_participants_limit(
+            &ical,
+            self.core.groupware.max_ical_attendees_per_instance,
+            None,
+        ) {
             return Ok(Err(err));
         }
 
         // Validate UID
-        if let Err(err) = context
+        let uid_releases = match context
             .uid_index
             .assert_is_unique(
                 self,
@@ -1809,8 +1902,9 @@ impl CalendarEventSet for Server {
             )
             .await?
         {
-            return Ok(Err(err));
-        }
+            Ok(uid_releases) => uid_releases,
+            Err(err) => return Ok(Err(err)),
+        };
 
         // Check size and quota
         let size = SizeWriter::ical(&ical);
@@ -2028,6 +2122,11 @@ impl CalendarEventSet for Server {
         if let Some(prepared) = prepared_metadata {
             context.metadata.write(prepared, document_id, batch)?;
         }
+        if let Some(uid) = content.data.event.object_uid() {
+            for release in &uid_releases {
+                release.write(batch, account_id, uid);
+            }
+        }
         event
             .insert(
                 content,
@@ -2105,15 +2204,12 @@ fn clamp_created(ical: &mut ICalendar, timestamp: i64) {
 fn assert_participants_limit(
     ical: &ICalendar,
     max_participants: usize,
+    previous: Option<&ICalendar>,
 ) -> Result<(), SetError<JSCalendarProperty<Id>>> {
-    if ical.components.iter().any(|component| {
-        component
-            .entries
-            .iter()
-            .filter(|entry| entry.name == ICalendarProperty::Attendee)
-            .count()
-            > max_participants
-    }) {
+    let participants = ical.max_attendees_per_component();
+    if participants > max_participants
+        && previous.is_none_or(|previous| participants > previous.max_attendees_per_component())
+    {
         Err(SetError::invalid_properties()
             .with_property(JSCalendarProperty::Participants)
             .with_description(format!(

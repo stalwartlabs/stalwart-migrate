@@ -1,0 +1,94 @@
+{
+  "aborted": false,
+  "changes": [
+    {
+      "change": "dropped",
+      "key": "x:Domain/d",
+      "level": "warning",
+      "path": "branding/logo",
+      "reason": "invalid value"
+    },
+    {
+      "change": "moved",
+      "key": "x:Enterprise",
+      "level": "info",
+      "path": "logo"
+    },
+    {
+      "change": "transformed",
+      "key": "x:Domain/b",
+      "level": "info",
+      "path": "logo"
+    },
+    {
+      "change": "transformed",
+      "key": "x:Domain/d",
+      "level": "info",
+      "path": "logo"
+    },
+    {
+      "change": "transformed",
+      "key": "x:Tenant/b",
+      "level": "info",
+      "path": "logo"
+    }
+  ],
+  "deferred": [],
+  "dropped": [],
+  "objects": [
+    {
+      "key": "x:Tenant/b",
+      "source": "x:Tenant/b",
+      "value": {
+        "branding": {
+          "logo": "https://acme.example/logo.svg"
+        },
+        "name": "acme"
+      }
+    },
+    {
+      "key": "x:Domain/b",
+      "source": "x:Domain/b",
+      "value": {
+        "branding": {
+          "logo": "https://example.org/logo.png"
+        },
+        "name": "example.org"
+      }
+    },
+    {
+      "key": "x:Domain/c",
+      "source": "x:Domain/c",
+      "value": {
+        "name": "example.com"
+      }
+    },
+    {
+      "key": "x:Domain/d",
+      "source": "x:Domain/d",
+      "value": {
+        "branding": {
+          "logo": null
+        },
+        "name": "example.net"
+      }
+    },
+    {
+      "key": "x:Branding",
+      "source": "x:Enterprise",
+      "value": {
+        "logo": "https://example.org/server.png"
+      }
+    },
+    {
+      "key": "x:Enterprise",
+      "source": "x:Enterprise",
+      "value": {
+        "licenseKey": {
+          "@type": "None"
+        }
+      }
+    }
+  ],
+  "questions": []
+}

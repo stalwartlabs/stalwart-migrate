@@ -20,6 +20,7 @@ use types::field::{Field, SieveField};
 use super::{
     error::trc_error,
     keys::{archive_key, get_property},
+    records,
 };
 
 pub(super) const MANAGED_SCRIPT_ID: u32 = 0;
@@ -70,24 +71,29 @@ impl VacationScript {
         let Some(document_id) = found else {
             return Ok(Self::Absent);
         };
-        let Some(archive) = get_property::<Archive<AlignedBytes>>(
+        let is_vacation = get_property::<Archive<AlignedBytes>>(
             store,
             account_id,
             SIEVE,
             document_id,
             Field::ARCHIVE.into(),
         )
-        .await?
-        else {
-            return Ok(Self::Absent);
-        };
-        if archive
-            .unarchive::<SieveScript>()
-            .map_err(trc_error)?
-            .vacation_response
-            .is_none()
-        {
-            return Ok(Self::Absent);
+        .await
+        .and_then(|archive| {
+            archive
+                .map(|archive| {
+                    archive
+                        .unarchive::<SieveScript>()
+                        .map(|script| script.vacation_response.is_some())
+                        .map_err(trc_error)
+                })
+                .unwrap_or(Ok(false))
+        });
+        match is_vacation {
+            Ok(true) => {}
+            Ok(false) => return Ok(Self::Absent),
+            Err(err) if err.is_transient() || err.is_fatal() => return Err(err),
+            Err(_) => return Ok(Self::Absent),
         }
         if document_id == MANAGED_SCRIPT_ID || !slot_taken(store, account_id).await? {
             Ok(Self::Managed(document_id))
@@ -122,6 +128,28 @@ impl VacationScript {
             }
             _ => ids.into(),
         }
+    }
+
+    pub(super) async fn remap_scan(
+        self,
+        store: &Store,
+        account_id: u32,
+        after: Option<u32>,
+        page: &mut RecordPage,
+    ) -> model::Result<()> {
+        if let (Some(source_id), RecordBatch::SieveScript(list)) = (self.moved(), &mut page.batch) {
+            if after.is_some() {
+                list.retain(|record| record.document_id != source_id);
+            } else if !list.iter().any(|record| record.document_id == source_id) {
+                let found =
+                    records::read(store, account_id, Collection::SieveScript, &[source_id]).await?;
+                if let RecordBatch::SieveScript(found) = found.batch {
+                    list.extend(found);
+                }
+            }
+        }
+        self.remap_page(page);
+        Ok(())
     }
 
     pub(super) fn remap_page(self, page: &mut RecordPage) {

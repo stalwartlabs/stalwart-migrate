@@ -114,6 +114,13 @@ pub trait GroupwareCache: Sync + Send {
         min_change_id: u64,
     ) -> impl Future<Output = trc::Result<Arc<GroupwareResources>>> + Send;
 
+    fn fetch_current_groupware_resources(
+        &self,
+        access_account_id: u32,
+        account_id: u32,
+        collection: SyncCollection,
+    ) -> impl Future<Output = trc::Result<Arc<GroupwareResources>>> + Send;
+
     fn create_default_addressbook(
         &self,
         account_info_access: &AccountCache,
@@ -172,6 +179,15 @@ impl GroupwareCache for Server {
         collection: SyncCollection,
     ) -> impl Future<Output = trc::Result<Arc<GroupwareResources>>> + Send {
         self.fetch_groupware_resources_at(access_account_id, account_id, collection, 0)
+    }
+
+    fn fetch_current_groupware_resources(
+        &self,
+        access_account_id: u32,
+        account_id: u32,
+        collection: SyncCollection,
+    ) -> impl Future<Output = trc::Result<Arc<GroupwareResources>>> + Send {
+        self.fetch_groupware_resources_at(access_account_id, account_id, collection, u64::MAX)
     }
 
     async fn fetch_groupware_resources_at(

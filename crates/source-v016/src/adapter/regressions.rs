@@ -4,14 +4,21 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use std::{collections::BTreeSet, path::PathBuf};
+
 use common::storage::index::ObjectIndexBuilder;
 use email::{
     mailbox::{Mailbox, UidMailbox},
     message::metadata::MessageData,
 };
-use model::{BlobHash, Changes, Collection, IssueKind, RegistryId, Source, Subject};
+use groupware::file::FileNode;
+use model::{
+    BlobHash, Changes, Collection, IssueKind, RecordBatch, RecordPage, RegistryId, Source,
+    StoredBlob, Subject,
+};
 use registry::{
     schema::{
+        enums::CompressionAlgo,
         prelude::{Object, ObjectInner, ObjectType},
         structs,
     },
@@ -22,7 +29,12 @@ use store::{
     write::{AlignedBytes, Archive, BatchBuilder, RegistryClass, ValueClass},
 };
 use trc::Key;
-use types::{collection::Collection as V016Collection, field::Field, id::Id, keyword::Keyword};
+use types::{
+    collection::{Collection as V016Collection, SyncCollection},
+    field::Field,
+    id::Id,
+    keyword::Keyword,
+};
 
 use super::{SourceConfig, V016Source, error::trc_error, tests::source};
 use crate::testkit::{ACCOUNT, archive, commit, register_account, rocks, seed};
@@ -300,6 +312,21 @@ async fn missing_data_store_blob_is_absent() {
     assert!(matches!(result, Ok(None)), "{result:?}");
 }
 
+// FoundationDB stores no key for an empty blob written without a marker, but its content is known.
+#[tokio::test]
+async fn missing_empty_blob_is_read_as_empty() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    seed(dir.path()).await;
+    let source = source(dir.path()).await;
+    let empty = types::blob_hash::BlobHash::generate(b"");
+    let hash = BlobHash(empty.as_slice().try_into().expect("hash"));
+    let result = source.read_blob(&hash).await;
+    assert!(
+        matches!(&result, Ok(Some(data)) if data.is_empty()),
+        "{result:?}"
+    );
+}
+
 // An email whose metadata is missing while the email still exists is skipped and reported.
 #[tokio::test]
 async fn email_without_metadata_is_reported() {
@@ -360,7 +387,6 @@ async fn missing_file_system_blob_store_is_refused() {
     assert!(!dir.path().join("missing").exists());
 }
 
-#[cfg(feature = "enterprise")]
 async fn write_blob_store(path: &std::path::Path, config: structs::BlobStore) {
     let store = Store::build(rocks(path)).await.expect("writer");
     let mut batch = BatchBuilder::new();
@@ -799,5 +825,154 @@ fn trc_error_omits_the_stored_value() {
     assert!(
         message.contains("registry.deserialization-error"),
         "{message}"
+    );
+}
+
+async fn put_files(store: &Store, files: &[(u32, &str)]) {
+    commit(store, |batch| {
+        batch
+            .with_account_id(ACCOUNT)
+            .with_collection(V016Collection::FileNode);
+        for (document_id, name) in files {
+            batch
+                .with_document(*document_id)
+                .set(
+                    Field::ARCHIVE,
+                    archive(FileNode {
+                        parent_id: 0,
+                        name: (*name).into(),
+                        ..Default::default()
+                    }),
+                )
+                .log_container_insert(SyncCollection::FileNode);
+        }
+    })
+    .await;
+}
+
+fn file_names(page: &RecordPage) -> Vec<(u32, &str)> {
+    let RecordBatch::FileNode(files) = &page.batch else {
+        panic!("file batch");
+    };
+    files
+        .iter()
+        .map(|file| (file.document_id, file.name.as_str()))
+        .collect()
+}
+
+// File names stored percent-encoded over WebDAV are read decoded by scan and read, and a changed sibling reports every encoded name as changed.
+#[tokio::test]
+async fn file_names_are_read_decoded() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    seed(dir.path()).await;
+    let store = Store::build(rocks(dir.path())).await.expect("writer");
+    put_files(
+        &store,
+        &[(10, "My%20File.txt"), (11, "n%C3%B6te"), (12, "a%20b")],
+    )
+    .await;
+    let reader = V016Source::from_store(store.clone()).await.expect("reader");
+    let page = reader
+        .scan(ACCOUNT, Collection::FileNode, Some(9), 10)
+        .await
+        .expect("scan");
+    assert_eq!(
+        file_names(&page),
+        [(10, "My File.txt"), (11, "n\u{f6}te"), (12, "a b")]
+    );
+    assert!(page.issues.is_empty());
+    let since = reader.counters(ACCOUNT).await.expect("counters").change_id;
+
+    put_files(&store, &[(13, "a b")]).await;
+    let Changes::Delta(changes) = reader
+        .changes(ACCOUNT, Collection::FileNode, since)
+        .await
+        .expect("changes")
+    else {
+        panic!("delta");
+    };
+    assert_eq!(changes.inserted.iter().collect::<Vec<_>>(), [13]);
+    assert_eq!(changes.updated.iter().collect::<Vec<_>>(), [10, 11, 12]);
+    let page = reader
+        .read(ACCOUNT, Collection::FileNode, &[12, 13])
+        .await
+        .expect("read");
+    assert_eq!(file_names(&page), [(12, "a%20b"), (13, "a b")]);
+    assert_eq!(page.issues.len(), 1);
+}
+
+fn blob_files(path: &std::path::Path) -> BTreeSet<PathBuf> {
+    std::fs::read_dir(path)
+        .expect("blob directory")
+        .map(|entry| entry.expect("entry").path())
+        .collect()
+}
+
+// A blob v0.15 stored without a marker is read whole whatever its last byte, and those v1 would misread are told apart.
+#[tokio::test]
+async fn unmarked_blobs_are_read_whole() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let blobs = tempfile::tempdir().expect("blob dir");
+    seed(dir.path()).await;
+    write_blob_store(
+        dir.path(),
+        structs::BlobStore::FileSystem(structs::FileSystemStore {
+            path: blobs.path().to_string_lossy().into_owned(),
+            depth: 0,
+        }),
+    )
+    .await;
+    let reader = source(dir.path()).await;
+    let put = async |data: &[u8]| {
+        let hash = BlobHash(*store::blake3::hash(data).as_bytes());
+        let before = blob_files(blobs.path());
+        reader
+            .blob()
+            .put_blob(&hash.0, data, CompressionAlgo::None)
+            .await
+            .expect("put");
+        let added = blob_files(blobs.path())
+            .difference(&before)
+            .next()
+            .cloned()
+            .expect("blob file");
+        (hash, added)
+    };
+    for last in 0x00..=0xff {
+        let data = [b"unmarked".as_slice(), &[last]].concat();
+        let (hash, file) = put(&data).await;
+        assert_eq!(
+            reader.read_stored_blob(&hash).await.expect("marked"),
+            Some(StoredBlob::Readable(data.clone().into())),
+            "{last:02x}"
+        );
+        std::fs::write(file, &data).expect("remove the marker");
+        let read = reader.read_blob(&hash).await.expect("read");
+        assert_eq!(read.as_deref(), Some(data.as_slice()), "{last:02x}");
+        let stored = reader.read_stored_blob(&hash).await.expect("stored");
+        let expected = match last {
+            0x00 | 0xa0..=0xa2 | 0xb0..=0xb2 => StoredBlob::Misread(data.into()),
+            _ => StoredBlob::Readable(data.into()),
+        };
+        assert_eq!(stored, Some(expected), "{last:02x}");
+    }
+    for stored in [
+        b"".as_slice(),
+        b"<html>error</html>",
+        b"unmar",
+        b"unmarked content\0",
+        b"ends in a2\xa2",
+    ] {
+        let (hash, file) = put(b"unmarked content, with a longer tail").await;
+        std::fs::write(&file, stored).expect("damage");
+        let read = reader.read_stored_blob(&hash).await.expect("stored");
+        let expected = stored.strip_suffix(b"\0").unwrap_or(stored).to_vec();
+        assert_eq!(read, Some(StoredBlob::Damaged(expected.into())));
+        std::fs::remove_file(file).expect("remove");
+    }
+    let (hash, _) = put(b"marked").await;
+    assert_eq!(
+        reader.read_stored_blob(&hash).await.expect("stored"),
+        Some(StoredBlob::Readable(b"marked".to_vec().into()))
     );
 }

@@ -19,8 +19,8 @@ use futures::{StreamExt, stream};
 use mail_parser::MessageParser;
 use model::{
     AclRecord, EmailAddressRecord, EmailRecord, Explanation, IdentityRecord, Issue, IssueKind,
-    MailboxRecord, Severity, SieveRecord, SmtpAddressRecord, Subject, SubmissionRecord, WriteMode,
-    WriteOutcome,
+    MailboxRecord, Severity, SieveRecord, SmtpAddressRecord, StoredObject, Subject,
+    SubmissionRecord, WriteMode, WriteOutcome,
 };
 use store::{
     Serialize,
@@ -39,6 +39,7 @@ use utils::map::{bitmap::Bitmap, vec_map::VecMap};
 use jmap::vacation::set::VacationResponseSet;
 
 use crate::{
+    blobs::{SharedObjects, read_content},
     error::trc_error,
     objects::{delete_object, write_object},
     target::V016Target,
@@ -55,6 +56,29 @@ pub(crate) fn acl_grants(acls: &[AclRecord]) -> Vec<AclGrant> {
             grants: Bitmap::from(acl.grants & ACL_MASK),
         })
         .collect()
+}
+
+fn unusable_blob(
+    collection: model::Collection,
+    document_id: u32,
+    hash: model::BlobHash,
+    read: &StoredObject,
+) -> Issue {
+    let reason = if matches!(read, StoredObject::Missing) {
+        "is missing"
+    } else {
+        "does not read back with the right content"
+    };
+    issue(
+        Severity::Error,
+        IssueKind::Failed,
+        collection,
+        document_id,
+        format!(
+            "blob {hash} of this object {reason} in the target; the object was not copied, and the target has it only as an earlier run left it, if one copied it"
+        ),
+    )
+    .explaining(Explanation::DamagedBlob(hash))
 }
 
 pub(crate) fn issue(
@@ -310,20 +334,18 @@ impl V016Target {
             let blob = if script.vacation_response.is_some() {
                 server.build_script(&mut script).map_err(trc_error)?
             } else {
-                let Some(mut blob) = server
-                    .blob_store()
-                    .get_blob(record.blob_hash.as_bytes(), 0..usize::MAX)
-                    .await
-                    .map_err(trc_error)?
-                else {
-                    outcome.issues.push(issue(
-                        Severity::Error,
-                        IssueKind::Failed,
-                        model::Collection::SieveScript,
-                        record.document_id,
-                        format!("sieve script blob {} is missing", record.blob_hash),
-                    ));
-                    continue;
+                let mut blob = match read_content(&SharedObjects(server), &record.blob_hash).await?
+                {
+                    StoredObject::Complete(data) => Vec::from(data),
+                    read => {
+                        outcome.issues.push(unusable_blob(
+                            model::Collection::SieveScript,
+                            record.document_id,
+                            record.blob_hash,
+                            &read,
+                        ));
+                        continue;
+                    }
                 };
                 blob.truncate(usize::try_from(record.size).unwrap_or(usize::MAX));
                 script.size = u32::try_from(blob.len()).unwrap_or(u32::MAX);
@@ -345,6 +367,16 @@ impl V016Target {
                 }
                 blob
             };
+            let blob_hash = BlobHash::generate(&blob);
+            if !self
+                .store
+                .blob_exists(&blob_hash)
+                .await
+                .map_err(trc_error)?
+            {
+                self.store_blob(&model::BlobHash(blob_hash.0), &blob, model::Seen::Unknown)
+                    .await?;
+            }
             let (blob_hash, hold) = server
                 .put_temporary_blob(account_id, &blob, SIEVE_HOLD_SECONDS)
                 .await
@@ -384,10 +416,10 @@ impl V016Target {
         mode: WriteMode,
         outcome: &mut WriteOutcome,
     ) -> model::Result<()> {
-        let blob_store = server.blob_store();
+        let objects = &SharedObjects(server);
         let mut batch = ImportBatch::new(account_id);
         let fetches = stream::iter(records.iter().map(email_blob_hash))
-            .map(|hash| async move { blob_store.get_blob(hash.as_bytes(), 0..usize::MAX).await })
+            .map(|hash| async move { read_content(objects, &hash).await })
             .buffered(BLOB_CONCURRENCY);
         let mut prefetched = match mode {
             WriteMode::Create => Some(fetches.left_stream()),
@@ -411,23 +443,21 @@ impl V016Target {
             }
             let raw = match prefetched {
                 Some(raw) => raw,
-                None => {
-                    blob_store
-                        .get_blob(record.blob_hash.as_bytes(), 0..usize::MAX)
-                        .await
+                None => read_content(objects, &record.blob_hash).await,
+            };
+            let raw = match raw? {
+                StoredObject::Complete(raw) => raw,
+                read => {
+                    outcome.issues.push(unusable_blob(
+                        model::Collection::Email,
+                        record.document_id,
+                        record.blob_hash,
+                        &read,
+                    ));
+                    continue;
                 }
             };
-            let Some(raw) = raw.map_err(trc_error)? else {
-                outcome.issues.push(issue(
-                    Severity::Error,
-                    IssueKind::Failed,
-                    model::Collection::Email,
-                    record.document_id,
-                    format!("message blob {} is missing", record.blob_hash),
-                ));
-                continue;
-            };
-            let Some(message) = MessageParser::new().parse(raw.as_slice()) else {
+            let Some(message) = MessageParser::new().parse(&raw[..]) else {
                 outcome.issues.push(issue(
                     Severity::Error,
                     IssueKind::Failed,
@@ -437,6 +467,25 @@ impl V016Target {
                 ));
                 continue;
             };
+            let size = raw.len().saturating_add(record.extra_headers.len());
+            if let Ok(size) = u32::try_from(size)
+                && record.size.checked_add(1) == Some(size)
+                && matches!(raw.last(), Some(0x00 | 0xa0))
+            {
+                outcome.issues.push(
+                    issue(
+                        Severity::Warning,
+                        IssueKind::Changed,
+                        model::Collection::Email,
+                        record.document_id,
+                        format!(
+                            "v1 recorded a size of {} bytes, but the message has {size}; the size was corrected",
+                            record.size
+                        ),
+                    )
+                    .explaining(Explanation::Size(size)),
+                );
+            }
             let extra_headers: &[u8] = if parse_extra_headers(&record.extra_headers).is_some() {
                 &record.extra_headers
             } else {

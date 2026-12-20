@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use std::sync::Arc;
+
 use model::{CategorySet, Collection, Explanation, RegistryKey, Severity};
 use xxhash_rust::xxh3::xxh3_128;
 
@@ -100,9 +102,11 @@ text_enum!(MetaKey {
     AcceptedErrors => "accepted_errors",
     FinalGeneration => "final_generation",
     SourceStore => "source_store",
+    SourceVersion => "source_version",
     TargetClaim => "target_claim",
     ClaimGeneration => "claim_generation",
     ClaimGenerationPending => "claim_generation_pending",
+    SharedSpamModel => "shared_spam_model",
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -202,7 +206,7 @@ pub struct RegistryUpdate {
     pub source_hash: ContentHash,
     pub target_hash: Option<ContentHash>,
     pub stored_hash: Option<ContentHash>,
-    pub source_json: Vec<u8>,
+    pub source_json: Arc<[u8]>,
     pub status: RegistryStatus,
 }
 

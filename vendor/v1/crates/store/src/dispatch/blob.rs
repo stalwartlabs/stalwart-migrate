@@ -122,7 +122,63 @@ impl BlobStore {
     }
 
     pub async fn replace_blob(&self, key: &[u8], data: &[u8], opts: &BlobOpts) -> trc::Result<()> {
-        let data = opts.encode(key, data)?;
+        self.replace_raw_blob(key, opts.encode(key, data)?).await
+    }
+
+    pub async fn sync(&self) -> trc::Result<()> {
+        match self {
+            BlobStore::Fs(store) => store.sync().await.caused_by(trc::location!()),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            BlobStore::Sharded(store) => {
+                for store in &store.stores {
+                    Box::pin(store.sync()).await?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "enterprise")]
+            BlobStore::Mirrored(store) => Box::pin(store.sync()).await,
+            // SPDX-SnippetEnd
+            _ => Ok(()),
+        }
+    }
+
+    pub async fn replace_blob_at_once(
+        &self,
+        key: &[u8],
+        data: &[u8],
+        opts: &BlobOpts,
+    ) -> trc::Result<bool> {
+        let encoded = opts.encode(key, data)?;
+        if !self.replaces_at_once(key, encoded.len())
+            && let Some(stored) = self.get_raw_blob(key).await?
+            && (stored == data || !encoded.starts_with(&stored))
+        {
+            return Ok(false);
+        }
+        self.replace_raw_blob(key, encoded).await.map(|_| true)
+    }
+
+    #[cfg_attr(not(feature = "foundation"), allow(unused_variables))]
+    pub(crate) fn replaces_at_once(&self, key: &[u8], len: usize) -> bool {
+        match self.shard_for(key) {
+            #[cfg(feature = "foundation")]
+            BlobStore::Store(Store::FoundationDb(_)) => {
+                len <= crate::backend::foundationdb::blob::MAX_TRANSACTION_BLOB
+            }
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            BlobStore::Mirrored(store) => store.replaces_at_once(key, len),
+            // SPDX-SnippetEnd
+            _ => true,
+        }
+    }
+
+    async fn replace_raw_blob(&self, key: &[u8], data: Vec<u8>) -> trc::Result<()> {
         match self.shard_for(key) {
             BlobStore::Fs(store) => store
                 .replace_blob(key, &data)

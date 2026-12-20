@@ -17,13 +17,6 @@
       "change": "dropped",
       "key": "x:Domain/c",
       "level": "warning",
-      "path": "logo",
-      "reason": "enterprise only, target is open source"
-    },
-    {
-      "change": "dropped",
-      "key": "x:Domain/c",
-      "level": "warning",
       "path": "memberTenantId",
       "reason": "enterprise only, target is open source"
     },

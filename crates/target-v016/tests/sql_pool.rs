@@ -104,7 +104,7 @@ async fn email_replace_with_a_small_pool_finishes() {
     );
     target.start_server().await.expect("boot");
     target
-        .put_blob(&template.blob_hash, blob)
+        .put_blob(&template.blob_hash, blob, model::Seen::Unknown)
         .await
         .expect("put blob");
     target

@@ -11,11 +11,12 @@ use model::{
     AccountRef, Collection, Issue, IssueKind, Severity, SharedDeletes, Source, Subject, Target,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use state::{AccountPhase, AccountState, AccountUpdate, FailedDocument, StateStore};
+use state::{AccountPhase, AccountState, AccountUpdate, FailedDocument, ReportRow, StateStore};
 
 use super::{
-    RegistryConverter, RemovalPolicy, RunKind,
+    RegistryConverter, RemovalPolicy, RunDirection, RunKind,
     context::Context,
+    damaged::DamagedReports,
     error::RunError,
     executor::{for_each_bounded, for_each_with_slots},
     job::{AccountJob, Previous, account_categories},
@@ -40,6 +41,8 @@ struct AccountWork {
     account: AccountRef,
     state: Option<AccountState>,
     failed: Vec<FailedDocument>,
+    mismatched: Vec<FailedDocument>,
+    damaged: Vec<ReportRow>,
 }
 
 pub(super) struct AccountPlan {
@@ -53,6 +56,14 @@ impl AccountPlan {
         self.removals_held
     }
 
+    pub(super) fn recheck(&mut self, mut damaged: DamagedReports) {
+        for work in &mut self.work {
+            if let Some(rows) = damaged.remove(&work.account.account_id) {
+                work.damaged = rows;
+            }
+        }
+    }
+
     pub(super) fn keep(&mut self, accounts: &FxHashSet<u32>) {
         self.removed
             .retain(|account_id| !accounts.contains(account_id));
@@ -60,7 +71,11 @@ impl AccountPlan {
 }
 
 impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, St, C> {
-    pub(super) async fn plan_accounts(&self) -> Result<AccountPlan, RunError> {
+    pub(super) async fn plan_accounts(
+        &self,
+        damaged: &[ReportRow],
+    ) -> Result<AccountPlan, RunError> {
+        let damaged: FxHashSet<u32> = damaged.iter().filter_map(|row| row.account_id).collect();
         let accounts = self.retry(|| self.source.accounts()).await?;
         let mut known: FxHashMap<u32, AccountState> = self
             .state
@@ -71,17 +86,25 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
             .collect();
         let tracked = known.len();
         let mut failed = self.failed_by_account().await?;
+        let mut mismatched = self.mismatched_by_account().await?;
 
         let accounts_listed = accounts.len();
         let mut work = Vec::with_capacity(accounts.len());
         for account in accounts {
             let state = known.remove(&account.account_id);
             let failed = failed.remove(&account.account_id).unwrap_or_default();
-            if !failed.is_empty() || self.needs_work(&account, state.as_ref()) {
+            let mismatched = mismatched.remove(&account.account_id).unwrap_or_default();
+            if !failed.is_empty()
+                || !mismatched.is_empty()
+                || damaged.contains(&account.account_id)
+                || self.needs_work(&account, state.as_ref())
+            {
                 work.push(AccountWork {
                     account,
                     state,
                     failed,
+                    mismatched,
+                    damaged: Vec::new(),
                 });
             } else {
                 incr(&self.stats.accounts_unchanged);
@@ -259,6 +282,29 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         Ok(failed)
     }
 
+    async fn mismatched_by_account(&self) -> Result<FxHashMap<u32, Vec<FailedDocument>>, RunError> {
+        let mut mismatched: FxHashMap<u32, Vec<FailedDocument>> = FxHashMap::default();
+        if self.options.direction != RunDirection::Rollback {
+            return Ok(mismatched);
+        }
+        for document in self.state.mismatched_documents().await? {
+            if matches!(
+                document.collection,
+                Collection::Email | Collection::SieveScript
+            ) && self
+                .options
+                .categories
+                .contains_collection(document.collection)
+            {
+                mismatched
+                    .entry(document.account_id)
+                    .or_default()
+                    .push(document);
+            }
+        }
+        Ok(mismatched)
+    }
+
     async fn removal_task(self: Arc<Self>, account_id: u32) -> Result<(), RunError> {
         self.check_shutdown()?;
         let result = async {
@@ -311,6 +357,8 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
             account,
             state,
             failed,
+            mismatched,
+            damaged,
         } = work;
         self.check_shutdown()?;
         self.retry(|| self.source.catch_up()).await?;
@@ -322,7 +370,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         });
         let bounds = self.retry(|| self.source.change_bounds(account)).await?;
         let mut job = AccountJob::new(self, account, bounds, previous);
-        match state {
+        let result = match state {
             Some(AccountState {
                 checkpoint: Some(checkpoint),
                 phase,
@@ -350,6 +398,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                     || phase != AccountPhase::Done
                     || !synced.contains_all(required)
                     || !failed.is_empty()
+                    || !mismatched.is_empty()
                 {
                     job.delta(failed).await
                 } else {
@@ -361,6 +410,9 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                 ..
             }) => job.full_copy(Some(full_target)).await,
             _ => job.full_copy(None).await,
-        }
+        };
+        result?;
+        job.rewrite(&mismatched).await?;
+        job.retry_damaged(damaged).await
     }
 }

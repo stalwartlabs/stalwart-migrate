@@ -6,6 +6,7 @@
 
 mod app_bundle;
 mod apple;
+mod blobs;
 mod changelog;
 mod claim;
 mod counters;

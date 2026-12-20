@@ -480,6 +480,11 @@ impl Compare for EmailRecord {
                 self.extra_headers = Default::default();
             }
             Explanation::ReceivedAt => self.received_at = self.received_at.min(MAX_RECEIVED_AT),
+            Explanation::Size(size) if target.size == *size => self.size = *size,
+            Explanation::DamagedBlob(hash) if self.blob_hash == *hash => {
+                self.size = target.size;
+                self.body_offset = target.body_offset;
+            }
             _ => {}
         }
     }
@@ -783,7 +788,8 @@ fn pair<R: Compare>(
                 record.compare(target, &mut fields);
                 if !fields.is_empty() {
                     let source = with_explanations(record, target, known);
-                    let explained = !known.is_empty() && same(&*source, target);
+                    let explained = explanations.is_accepted_skip(collection, document_id)
+                        || (!known.is_empty() && same(&*source, target));
                     let mut detail = String::new();
                     source.describe(target, &mut detail);
                     each(
@@ -926,7 +932,7 @@ pub(super) fn same_log_entry(source: &LogEntry, target: &LogEntry) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use model::MailboxUid;
+    use model::{BlobHash, MailboxUid};
 
     use super::*;
 
@@ -1158,6 +1164,31 @@ mod tests {
             &wrong_size,
             &[Explanation::ExtraHeaders]
         ));
+        assert!(explained(&dropped, &wrong_size, &[Explanation::Size(90)]));
+        assert!(!explained(&dropped, &wrong_size, &[Explanation::Size(91)]));
+        let hash = |byte| Explanation::DamagedBlob(BlobHash([byte; 32]));
+        assert!(explained(&dropped, &wrong_size, &[hash(0)]));
+        assert!(!explained(&dropped, &wrong_size, &[hash(1)]));
+        for different in [
+            EmailRecord {
+                keywords: vec!["a".into()],
+                ..wrong_size.clone()
+            },
+            EmailRecord {
+                thread_id: 9,
+                ..wrong_size.clone()
+            },
+            EmailRecord {
+                received_at: 9,
+                ..wrong_size.clone()
+            },
+            EmailRecord {
+                blob_hash: BlobHash([1; 32]),
+                ..wrong_size.clone()
+            },
+        ] {
+            assert!(!explained(&dropped, &different, &[hash(0)]));
+        }
     }
 
     #[test]

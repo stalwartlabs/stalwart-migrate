@@ -14,7 +14,7 @@ const LZ4_MARKER: u8 = MAGIC_MARKER | 0x01;
 const NONE_MARKER: u8 = 0x00;
 
 impl BlobStore {
-    pub async fn get_blob(&self, key: &[u8], range: Range<usize>) -> trc::Result<Option<Vec<u8>>> {
+    pub async fn get_raw_blob(&self, key: &[u8]) -> trc::Result<Option<Vec<u8>>> {
         let start_time = Instant::now();
         let result = match &self {
             BlobStore::Store(store) => match store {
@@ -58,20 +58,23 @@ impl BlobStore {
             Size = result.as_ref().map_or(0, |data| data.len()),
         );
 
-        let Some(mut data) = result else {
-            return Ok(None);
-        };
+        Ok(result)
+    }
 
-        let mut data = match data.last().copied() {
-            Some(LZ4_MARKER) => {
-                lz4_flex::decompress_size_prepended(data.get(..data.len() - 1).unwrap_or_default())
-                    .map_err(|err| {
-                        trc::StoreEvent::DecompressError
-                            .reason(err)
-                            .ctx(trc::Key::Key, key)
-                            .ctx(trc::Key::CausedBy, trc::location!())
-                    })?
-            }
+    pub fn decompress_blob(key: &[u8], data: &[u8]) -> trc::Result<Vec<u8>> {
+        lz4_flex::decompress_size_prepended(data.get(..data.len() - 1).unwrap_or_default()).map_err(
+            |err| {
+                trc::StoreEvent::DecompressError
+                    .reason(err)
+                    .ctx(trc::Key::Key, key)
+                    .ctx(trc::Key::CausedBy, trc::location!())
+            },
+        )
+    }
+
+    pub fn decode_blob(key: &[u8], mut data: Vec<u8>) -> trc::Result<Vec<u8>> {
+        Ok(match data.last().copied() {
+            Some(LZ4_MARKER) => Self::decompress_blob(key, &data)?,
             Some(NONE_MARKER) => {
                 if !data.is_empty() {
                     data.truncate(data.len() - 1);
@@ -83,10 +86,15 @@ impl BlobStore {
 
                 data
             }
-            None => {
-                return Ok(Some(data));
-            }
+            None => data,
+        })
+    }
+
+    pub async fn get_blob(&self, key: &[u8], range: Range<usize>) -> trc::Result<Option<Vec<u8>>> {
+        let Some(data) = self.get_raw_blob(key).await? else {
+            return Ok(None);
         };
+        let mut data = Self::decode_blob(key, data)?;
 
         if range.start == 0 {
             if range.end > data.len() {
@@ -104,13 +112,8 @@ impl BlobStore {
         }
     }
 
-    pub async fn put_blob(
-        &self,
-        key: &[u8],
-        data: &[u8],
-        compression: CompressionAlgo,
-    ) -> trc::Result<()> {
-        let data = match compression {
+    fn encode_blob(data: &[u8], compression: CompressionAlgo) -> Vec<u8> {
+        match compression {
             CompressionAlgo::None => {
                 let mut uncompressed = Vec::with_capacity(data.len() + 1);
                 uncompressed.extend_from_slice(data);
@@ -135,40 +138,113 @@ impl BlobStore {
                 compressed.truncate(compressed_len + U32_LEN + 1);
                 compressed
             }
-        };
+        }
+    }
 
-        let start_time = Instant::now();
-        let result = match &self {
-            BlobStore::Store(store) => match store {
-                #[cfg(feature = "sqlite")]
-                Store::SQLite(store) => store.put_blob(key, &data).await,
-                #[cfg(feature = "foundation")]
-                Store::FoundationDb(store) => store.put_blob(key, &data).await,
-                #[cfg(feature = "postgres")]
-                Store::PostgreSQL(store) => store.put_blob(key, &data).await,
-                #[cfg(feature = "mysql")]
-                Store::MySQL(store) => store.put_blob(key, &data).await,
-                #[cfg(feature = "rocks")]
-                Store::RocksDb(store) => store.put_blob(key, &data).await,
-                Store::Ephemeral(store) => store.put_blob(key, &data).await,
-                // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-                // SPDX-License-Identifier: LicenseRef-SEL
-                #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-                Store::SQLReadReplica(store) => store.put_blob(key, &data).await,
-                // SPDX-SnippetEnd
-                Store::None => Err(trc::StoreEvent::NotConfigured.into()),
-            },
-            BlobStore::Fs(store) => store.put_blob(key, &data).await,
-            #[cfg(feature = "s3")]
-            BlobStore::S3(store) => store.put_blob(key, &data).await,
-            #[cfg(feature = "azure")]
-            BlobStore::Azure(store) => store.put_blob(key, &data).await,
+    pub async fn put_blob(
+        &self,
+        key: &[u8],
+        data: &[u8],
+        compression: CompressionAlgo,
+    ) -> trc::Result<()> {
+        self.put_raw_blob(key, &Self::encode_blob(data, compression))
+            .await
+    }
+
+    pub async fn sync(&self) -> trc::Result<()> {
+        match self {
+            BlobStore::Fs(store) => store.sync().await.caused_by(trc::location!()),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            BlobStore::Sharded(store) => store.put_blob(key, &data).await,
+            BlobStore::Sharded(store) => {
+                for store in &store.stores {
+                    Box::pin(store.sync()).await?;
+                }
+                Ok(())
+            }
+            // SPDX-SnippetEnd
+            _ => Ok(()),
+        }
+    }
+
+    pub async fn replace_blob_at_once(
+        &self,
+        key: &[u8],
+        data: &[u8],
+        compression: CompressionAlgo,
+    ) -> trc::Result<bool> {
+        let encoded = Self::encode_blob(data, compression);
+        match self.shard_for(key) {
+            BlobStore::Fs(store) => store
+                .replace_blob(key, &encoded)
+                .await
+                .caused_by(trc::location!())?,
+            #[cfg(feature = "foundation")]
+            BlobStore::Store(Store::FoundationDb(store)) => {
+                if encoded.len() > crate::backend::foundationdb::blob::MAX_TRANSACTION_BLOB
+                    && let Some(stored) = store.get_blob(key, 0..usize::MAX).await?
+                    && (stored == data || !encoded.starts_with(&stored))
+                {
+                    return Ok(false);
+                }
+                store
+                    .replace_blob(key, &encoded)
+                    .await
+                    .caused_by(trc::location!())?
+            }
+            store => store.put_raw_blob(key, &encoded).await?,
+        }
+        Ok(true)
+    }
+
+    #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+    fn shard_for(&self, key: &[u8]) -> &BlobStore {
+        match self {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            BlobStore::Sharded(store) => store.get_store(key),
+            // SPDX-SnippetEnd
+            store => store,
+        }
+    }
+
+    async fn put_raw_blob(&self, key: &[u8], data: &[u8]) -> trc::Result<()> {
+        let start_time = Instant::now();
+        let result = match &self {
+            BlobStore::Store(store) => match store {
+                #[cfg(feature = "sqlite")]
+                Store::SQLite(store) => store.put_blob(key, data).await,
+                #[cfg(feature = "foundation")]
+                Store::FoundationDb(store) => store.put_blob(key, data).await,
+                #[cfg(feature = "postgres")]
+                Store::PostgreSQL(store) => store.put_blob(key, data).await,
+                #[cfg(feature = "mysql")]
+                Store::MySQL(store) => store.put_blob(key, data).await,
+                #[cfg(feature = "rocks")]
+                Store::RocksDb(store) => store.put_blob(key, data).await,
+                Store::Ephemeral(store) => store.put_blob(key, data).await,
+                // SPDX-SnippetBegin
+                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+                // SPDX-License-Identifier: LicenseRef-SEL
+                #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
+                Store::SQLReadReplica(store) => store.put_blob(key, data).await,
+                // SPDX-SnippetEnd
+                Store::None => Err(trc::StoreEvent::NotConfigured.into()),
+            },
+            BlobStore::Fs(store) => store.put_blob(key, data).await,
+            #[cfg(feature = "s3")]
+            BlobStore::S3(store) => store.put_blob(key, data).await,
+            #[cfg(feature = "azure")]
+            BlobStore::Azure(store) => store.put_blob(key, data).await,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            BlobStore::Sharded(store) => store.put_blob(key, data).await,
             // SPDX-SnippetEnd
         }
         .caused_by(trc::location!());

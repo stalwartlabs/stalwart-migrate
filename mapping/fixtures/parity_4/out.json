@@ -389,6 +389,27 @@
     },
     {
       "change": "dropped",
+      "key": "x:CalendarAlarm",
+      "level": "warning",
+      "path": "template",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:CalendarScheduling",
+      "level": "warning",
+      "path": "httpRsvpTemplate",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:CalendarScheduling",
+      "level": "warning",
+      "path": "httpRsvpUrl",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
       "key": "x:Directory/b",
       "level": "warning",
       "path": "requireScopes",
@@ -706,6 +727,18 @@
     },
     {
       "change": "transformed",
+      "key": "x:Domain/d",
+      "level": "info",
+      "path": "logo"
+    },
+    {
+      "change": "transformed",
+      "key": "x:Domain/d",
+      "level": "warning",
+      "path": "isEnabled"
+    },
+    {
+      "change": "transformed",
       "key": "x:Email",
       "level": "info",
       "path": "compressionAlgorithm"
@@ -927,6 +960,9 @@
       "value": {
         "allowRelaying": false,
         "allowScimProvisioning": true,
+        "branding": {
+          "logo": "s0"
+        },
         "catchAllAddress": "a@b.c",
         "certificateManagement": {
           "@type": "Manual"
@@ -938,8 +974,7 @@
         "dnsManagement": {
           "@type": "Manual"
         },
-        "enable": false,
-        "logo": "s0",
+        "enable": true,
         "memberTenantId": null,
         "name": "s6",
         "reportAddressUri": "s4",
@@ -986,7 +1021,6 @@
       "key": "x:Tenant/d",
       "source": "x:Tenant/d",
       "value": {
-        "logo": null,
         "name": "s7",
         "permissions": {
           "@type": "Merge",
@@ -1165,7 +1199,7 @@
       "key": "x:Alert/c",
       "source": "x:Alert/c",
       "value": {
-        "emailAlert": {
+        "channel": {
           "@type": "Disabled"
         },
         "enable": true,
@@ -1426,8 +1460,7 @@
         "enable": true,
         "fromAddress": "a@b.c",
         "fromName": "s3",
-        "minTriggerInterval": 100,
-        "template": "s9"
+        "minTriggerInterval": 100
       }
     },
     {
@@ -1435,9 +1468,7 @@
       "source": "x:CalendarScheduling",
       "value": {
         "autoAddInvitations": false,
-        "enable": true,
-        "httpRsvpTemplate": "s4",
-        "httpRsvpUrl": "https://x.example/v1/chat/completions"
+        "enable": true
       }
     },
     {
@@ -1924,8 +1955,7 @@
         "licenseKey": {
           "@type": "EnvironmentVariable",
           "variableName": "s3"
-        },
-        "logo": null
+        }
       }
     },
     {
@@ -3388,6 +3418,11 @@
       "answered": false,
       "key": null,
       "prompt": "changed_defaults"
+    },
+    {
+      "answered": false,
+      "key": null,
+      "prompt": "disabled_domains"
     },
     {
       "answered": false,

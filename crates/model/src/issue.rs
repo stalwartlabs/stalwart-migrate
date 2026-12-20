@@ -101,6 +101,8 @@ pub enum Subject {
     Blob(BlobHash),
 }
 
+pub const DAMAGED_BLOB: &str = "damagedBlob:";
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Explanation {
     Missing,
@@ -117,7 +119,9 @@ pub enum Explanation {
     Mailboxes(u32),
     ExtraHeaders,
     ReceivedAt,
+    Size(u32),
     LogRow(LogCollection, u64),
+    DamagedBlob(BlobHash),
 }
 
 impl Explanation {
@@ -139,9 +143,11 @@ impl Explanation {
             Explanation::Mailboxes(limit) => format!("mailboxes:{limit}"),
             Explanation::ExtraHeaders => "extraHeaders".into(),
             Explanation::ReceivedAt => "receivedAt".into(),
+            Explanation::Size(size) => format!("size:{size}"),
             Explanation::LogRow(collection, change_id) => {
                 format!("logRow:{}:{change_id}", collection.as_u8())
             }
+            Explanation::DamagedBlob(hash) => format!("{DAMAGED_BLOB}{hash}"),
         }
     }
 
@@ -166,12 +172,14 @@ impl Explanation {
             "mailboxes" => tail.parse().ok().map(Explanation::Mailboxes),
             "extraHeaders" => Some(Explanation::ExtraHeaders),
             "receivedAt" => Some(Explanation::ReceivedAt),
+            "size" => tail.parse().ok().map(Explanation::Size),
             "logRow" => tail.split_once(':').and_then(|(collection, change_id)| {
                 Some(Explanation::LogRow(
                     LogCollection::from_u8(collection.parse().ok()?)?,
                     change_id.parse().ok()?,
                 ))
             }),
+            "damagedBlob" => BlobHash::parse(tail).map(Explanation::DamagedBlob),
             _ => None
         )
     }
@@ -276,7 +284,9 @@ mod tests {
             Explanation::Mailboxes(5),
             Explanation::ExtraHeaders,
             Explanation::ReceivedAt,
+            Explanation::Size(42),
             Explanation::LogRow(LogCollection::VanishedEmail, 42),
+            Explanation::DamagedBlob(BlobHash::of(b"x")),
         ] {
             assert_eq!(Explanation::parse(&explanation.encode()), Some(explanation));
         }

@@ -11,7 +11,7 @@ use model::{
 };
 use registry::{
     schema::prelude::{OBJ_SEQ_ID, OBJ_SINGLETON, Object, ObjectInner, ObjectType},
-    types::{EnumImpl, id::ObjectId},
+    types::{EnumImpl, id::ObjectId, index::IndexBuilder},
 };
 use store::{
     ValueKey,
@@ -247,12 +247,38 @@ impl V016Target {
                 .map_err(trc_error)?
             {
                 RegistryWriteResult::Success(_) => failpoint!("registry.object_deleted"),
-                RegistryWriteResult::NotFound { .. }
-                | RegistryWriteResult::CannotDeleteSingleton => {}
+                RegistryWriteResult::CannotDeleteSingleton => {
+                    self.reset_singleton(object_id(object_type, key.id)).await?;
+                }
+                RegistryWriteResult::NotFound { .. } => {}
                 result => return Err(account(format!("cannot delete {key}: {result}"))),
             }
         }
         Ok(())
+    }
+
+    async fn reset_singleton(&self, target: ObjectId) -> model::Result<()> {
+        if target.object() == ObjectType::DataStore {
+            return Ok(());
+        }
+        let Some(object) = self.registry.get(target).await.map_err(trc_error)? else {
+            return Ok(());
+        };
+        let mut index = IndexBuilder::default();
+        object.index(&mut index);
+        let mut batch = BatchBuilder::new();
+        batch
+            .registry_index(
+                target.object().to_id(),
+                target.id().id(),
+                index.keys.iter(),
+                false,
+            )
+            .clear(ValueClass::Registry(RegistryClass::Item {
+                object_id: target.object().to_id(),
+                item_id: target.id().id(),
+            }));
+        self.commit_counters(batch).await
     }
 
     pub(crate) fn registry_blob_hash(&self, record: &RegistryRecord) -> Option<BlobHash> {

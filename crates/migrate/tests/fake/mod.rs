@@ -23,15 +23,16 @@ use migrate::{
     shutdown::Shutdown,
 };
 use model::{
-    AccountPointers, AccountRef, AddressBookRecord, BlobHash, CalendarEventRecord, CalendarRecord,
-    Category, CategorySet, ChangeBounds, ChangeLogRecord, ChangeSet, Changes, Collection,
-    ContactRecord, Counters, EmailRecord, Error, EventNotificationRecord, FileNodeRecord,
-    FileRecord, GlobalBatch, GlobalCategory, GlobalKey, GlobalPage, IdentityRecord,
-    InternalReportRecord, Issue, IssueKind, LogChanges, LogCollection, LogEntry, LogRange,
-    MailboxRecord, MailboxUid, Pointer, RecordBatch, RecordPage, RegistryCounter, RegistryEntries,
-    RegistryId, RegistryKey, RegistryRecord, ReportKind, Result, Severity, ShareNotificationRecord,
-    SieveRecord, Source, SpamModelChange, SpamModelKind, SpamModelRecord, Subject,
-    SubmissionRecord, Target, TargetProbe, WriteMode, WriteOutcome,
+    AccountPointers, AccountRef, AddressBookRecord, BlobHash, BlobMarkers, BlobWrite,
+    CalendarEventRecord, CalendarRecord, Category, CategorySet, ChangeBounds, ChangeLogRecord,
+    ChangeSet, Changes, Collection, ContactRecord, Counters, EmailRecord, Error,
+    EventNotificationRecord, FileNodeRecord, FileRecord, GlobalBatch, GlobalCategory, GlobalKey,
+    GlobalPage, IdentityRecord, InternalReportRecord, Issue, IssueKind, LogChanges, LogCollection,
+    LogEntry, LogRange, MailboxRecord, MailboxUid, Pointer, RecordBatch, RecordPage,
+    RegistryCounter, RegistryEntries, RegistryId, RegistryKey, RegistryRecord, ReportKind, Result,
+    Seen, Severity, ShareNotificationRecord, SieveRecord, Source, SpamClassifierModel,
+    SpamModelChange, SpamModelKind, SpamModelRecord, StoredBlob, Subject, SubmissionRecord, Target,
+    TargetProbe, WriteMode, WriteOutcome,
 };
 
 const SPAM_CLASSIFIER: &str = "spamClassifier";
@@ -46,7 +47,27 @@ pub const SCHEMA_VERSION: u64 = 7;
 pub enum FakeSpamBlob {
     Source(SpamModelRecord),
     Target(SpamModelRecord),
+    Ambiguous {
+        source: SpamModelRecord,
+        target: SpamModelRecord,
+    },
     Garbage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpamApplyFault {
+    BeforeWrite,
+    BetweenKeys,
+    AfterWrite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpamReadFault {
+    Clean,
+    NotFound,
+    Undecodable,
+    Garbled(SpamModelKind),
+    Altered,
 }
 
 pub type SpamBlobs = Arc<Mutex<BTreeMap<SpamModelKind, FakeSpamBlob>>>;
@@ -74,16 +95,64 @@ fn spam_blob_page(
     page
 }
 
+fn undecodable_spam(kind: SpamModelKind) -> Issue {
+    Issue::new(
+        Severity::Warning,
+        IssueKind::Skipped,
+        Subject::Registry(RegistryKey::new(kind.as_str(), 0)),
+        "undecodable spam model",
+    )
+}
+
+fn faulted_spam_page(fault: Option<SpamReadFault>, mut page: GlobalPage) -> GlobalPage {
+    let garbled = match fault {
+        None | Some(SpamReadFault::Clean) => return page,
+        Some(SpamReadFault::NotFound) => {
+            return GlobalPage::last(GlobalBatch::SpamModel(Vec::new()));
+        }
+        Some(SpamReadFault::Undecodable) => {
+            let mut page = GlobalPage::last(GlobalBatch::SpamModel(Vec::new()));
+            page.issues = vec![undecodable_spam(SpamModelKind::Classifier)];
+            return page;
+        }
+        Some(SpamReadFault::Garbled(kind)) => kind,
+        Some(SpamReadFault::Altered) => {
+            if let GlobalBatch::SpamModel(records) = &mut page.batch {
+                for record in records {
+                    if let SpamModelRecord::Classifier(SpamClassifierModel::Fh { bias, .. }) =
+                        record
+                    {
+                        *bias += 0.5;
+                    }
+                }
+            }
+            return page;
+        }
+    };
+    if let GlobalBatch::SpamModel(records) = &mut page.batch {
+        records.retain(|record| record.kind() != garbled);
+    }
+    page.issues.retain(
+        |issue| !matches!(&issue.subject, Subject::Registry(key) if &*key.object == garbled.as_str()),
+    );
+    page.issues.push(undecodable_spam(garbled));
+    page
+}
+
 fn source_side(blob: &FakeSpamBlob) -> Option<&SpamModelRecord> {
     match blob {
-        FakeSpamBlob::Source(record) => Some(record),
+        FakeSpamBlob::Source(record) | FakeSpamBlob::Ambiguous { source: record, .. } => {
+            Some(record)
+        }
         _ => None,
     }
 }
 
 fn target_side(blob: &FakeSpamBlob) -> Option<&SpamModelRecord> {
     match blob {
-        FakeSpamBlob::Target(record) => Some(record),
+        FakeSpamBlob::Target(record) | FakeSpamBlob::Ambiguous { target: record, .. } => {
+            Some(record)
+        }
         _ => None,
     }
 }
@@ -228,6 +297,11 @@ pub struct SourceWorld {
     pub started: bool,
     pub spam: Vec<SpamModelRecord>,
     pub spam_blobs: Option<SpamBlobs>,
+    pub spam_read_faults: VecDeque<SpamReadFault>,
+    pub misread_blobs: Option<BTreeSet<BlobHash>>,
+    pub unreadable_blobs: BTreeSet<BlobHash>,
+    pub damaged_blobs: BTreeMap<BlobHash, usize>,
+    pub blob_reads: usize,
 }
 
 #[derive(Default)]
@@ -713,7 +787,14 @@ impl Source for FakeSource {
     }
 
     async fn read_blob(&self, hash: &BlobHash) -> Result<Option<Bytes>> {
-        let data = lock(&self.world).blobs.get(hash).cloned();
+        let data = {
+            let mut world = lock(&self.world);
+            world.blob_reads += 1;
+            if world.unreadable_blobs.contains(hash) {
+                return Err(Error::account("bad blob"));
+            }
+            world.blobs.get(hash).cloned()
+        };
         if !self
             .live_blobs
             .tracking
@@ -722,6 +803,39 @@ impl Source for FakeSource {
             return Ok(data);
         }
         Ok(data.map(|data| Bytes::from_owner(TrackedBlob::new(data, self.live_blobs.clone()))))
+    }
+
+    fn blob_markers(&self) -> BlobMarkers {
+        match lock(&self.world).misread_blobs {
+            Some(_) => BlobMarkers::Partial,
+            None => BlobMarkers::Complete,
+        }
+    }
+
+    async fn read_stored_blob(&self, hash: &BlobHash) -> Result<Option<StoredBlob>> {
+        let mut world = lock(&self.world);
+        world.blob_reads += 1;
+        if world.unreadable_blobs.contains(hash) {
+            return Err(Error::account("bad blob"));
+        }
+        let misread = world
+            .misread_blobs
+            .as_ref()
+            .is_some_and(|misread| misread.contains(hash));
+        let damaged = world.damaged_blobs.get_mut(hash).is_some_and(|left| {
+            let damaged = *left > 0;
+            *left = left.saturating_sub(1);
+            damaged
+        });
+        Ok(world.blobs.get(hash).cloned().map(|data| {
+            if damaged {
+                StoredBlob::Damaged(Bytes::from_static(b"error page"))
+            } else if misread {
+                StoredBlob::Misread(data)
+            } else {
+                StoredBlob::Readable(data)
+            }
+        }))
     }
 
     async fn pointers(&self, account_id: u32) -> Result<AccountPointers> {
@@ -806,10 +920,12 @@ impl Source for FakeSource {
             GlobalCategory::Reports => return Ok(report_page(&world.reports, cursor, limit)),
             GlobalCategory::Tasks => {}
             GlobalCategory::SpamModel => {
-                return Ok(match &world.spam_blobs {
+                let fault = world.spam_read_faults.pop_front();
+                let page = match &world.spam_blobs {
                     Some(blobs) => spam_blob_page(blobs, source_side),
                     None => GlobalPage::last(GlobalBatch::SpamModel(world.spam.clone())),
-                });
+                };
+                return Ok(faulted_spam_page(fault, page));
             }
         }
         let start = cursor
@@ -1050,8 +1166,18 @@ pub struct TargetWorld {
     pub claim_swaps: Vec<model::ClaimId>,
     pub claim_stale_read: Option<Option<model::ClaimId>>,
     pub shared_spam_store: bool,
+    pub shared_blobs: bool,
+    pub replaced_blobs: Vec<BlobHash>,
+    pub large_blobs: BTreeSet<BlobHash>,
+    pub damaged_puts: Vec<BlobHash>,
+    pub bodies: BTreeMap<(Collection, u32, u32), Bytes>,
+    pub unlinked_blobs: BTreeSet<BlobHash>,
+    pub adopted_scripts: usize,
+    pub restored_scripts: usize,
     pub spam_write_ignored: bool,
     pub spam_write_skipped: bool,
+    pub spam_read_faults: VecDeque<SpamReadFault>,
+    pub spam_apply_fault: Option<SpamApplyFault>,
     pub spam_final_writes: u32,
     pub spam_written_after_catch_ups: Option<u32>,
     pub unlisted: BTreeSet<RegistryKey>,
@@ -1112,6 +1238,8 @@ pub struct FakeTarget {
     pub peak_in_flight: std::sync::atomic::AtomicUsize,
     pub cached_in_flight: std::sync::atomic::AtomicU64,
     pub peak_cached: std::sync::atomic::AtomicU64,
+    pub restores_in_flight: std::sync::atomic::AtomicUsize,
+    pub peak_restores: std::sync::atomic::AtomicUsize,
     pub shutdown_after_commits: Mutex<Option<(u64, Shutdown)>>,
     pub shutdown_on_finalize: Mutex<Option<Shutdown>>,
     pub crashed: Notify,
@@ -1561,6 +1689,15 @@ impl Target for FakeTarget {
             let mut referenced = Vec::new();
             batch.collect_blobs(&mut referenced);
             let mut world = lock(&self.world);
+            let mut refs = Vec::new();
+            batch.collect_blob_refs(&mut refs);
+            for (hash, document_id) in refs {
+                if let Some(data) = blobs.get(&hash).or(world.blob_data.get(&hash)).cloned() {
+                    world
+                        .bodies
+                        .insert((batch.collection(), account_id, document_id), data);
+                }
+            }
             let slow_puts = lock(&self.put_blob_delay).is_some();
             for (hash, _) in referenced {
                 if slow_puts
@@ -1569,7 +1706,9 @@ impl Target for FakeTarget {
                 {
                     world.torn_blob_reads += 1;
                 }
-                if let Some(data) = blobs.get(&hash) {
+                if let Some(data) = blobs.get(&hash)
+                    && !world.shared_blobs
+                {
                     assert_eq!(
                         world.blob_data.get(&hash),
                         Some(data),
@@ -1819,6 +1958,48 @@ impl Target for FakeTarget {
             .collect())
     }
 
+    async fn replace_blob(&self, hash: &BlobHash, _data: Bytes) -> Result<()> {
+        let mut world = lock(&self.world);
+        if world.large_blobs.contains(hash) {
+            return Err(Error::too_large("more than one transaction"));
+        }
+        world.replaced_blobs.push(*hash);
+        Ok(())
+    }
+
+    async fn blob_is_linked(&self, hash: &BlobHash) -> Result<bool> {
+        Ok(!lock(&self.world).unlinked_blobs.contains(hash))
+    }
+
+    async fn adopt_scripts(
+        &self,
+        _account_id: u32,
+        records: &[SieveRecord],
+        _blobs: &model::BlobCache,
+    ) -> Result<()> {
+        lock(&self.world).adopted_scripts += records.len();
+        Ok(())
+    }
+
+    async fn restore_script_blobs(
+        &self,
+        _account_id: u32,
+        records: &[SieveRecord],
+        _blobs: &model::BlobCache,
+    ) -> Result<u64> {
+        let now = self
+            .restores_in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        self.peak_restores
+            .fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        self.restores_in_flight
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        lock(&self.world).restored_scripts += records.len();
+        Ok(records.len() as u64)
+    }
+
     async fn stored_blobs_exist(&self, hashes: &[BlobHash]) -> Result<Vec<bool>> {
         let world = lock(&self.world);
         Ok(hashes
@@ -1836,7 +2017,12 @@ impl Target for FakeTarget {
             .map(|byte| BlobHash([byte; 32]))
     }
 
-    async fn put_blob(&self, hash: &BlobHash, data: Bytes) -> Result<()> {
+    async fn put_damaged_blob(&self, hash: &BlobHash, data: Bytes) -> Result<()> {
+        lock(&self.world).damaged_puts.push(*hash);
+        self.put_blob(hash, data, Seen::Missing).await.map(|_| ())
+    }
+
+    async fn put_blob(&self, hash: &BlobHash, data: Bytes, seen: Seen) -> Result<BlobWrite> {
         let fault = {
             let mut faults = lock(&self.put_blob_faults);
             faults
@@ -1876,7 +2062,11 @@ impl Target for FakeTarget {
         world.blob_data.insert(*hash, Bytes::copy_from_slice(&data));
         world.blob_puts += 1;
         *world.blob_puts_by_hash.entry(*hash).or_default() += 1;
-        Ok(())
+        Ok(match seen {
+            Seen::Complete => BlobWrite::AlreadyStored,
+            Seen::Different => BlobWrite::Replaced,
+            Seen::Missing | Seen::Unknown => BlobWrite::Created,
+        })
     }
 
     async fn write_global(&self, batch: &GlobalBatch) -> Result<WriteOutcome> {
@@ -1950,6 +2140,10 @@ impl Target for FakeTarget {
             return self.write_final_spam_model(&records).await;
         }
         let mut world = lock(&self.world);
+        let fault = world.spam_apply_fault.take();
+        if fault == Some(SpamApplyFault::BeforeWrite) {
+            return Err(Error::fatal("crashed before the spam model write"));
+        }
         world.spam_final_writes += 1;
         world.spam_written_after_catch_ups = Some(world.reader_catch_ups);
         match world.spam_blobs.clone() {
@@ -1964,6 +2158,9 @@ impl Target for FakeTarget {
                             blobs.remove(kind);
                         }
                     }
+                    if fault == Some(SpamApplyFault::BetweenKeys) {
+                        return Err(Error::fatal("crashed between the spam model writes"));
+                    }
                 }
             }
             None => {
@@ -1974,6 +2171,9 @@ impl Target for FakeTarget {
                     }
                 }
             }
+        }
+        if fault == Some(SpamApplyFault::AfterWrite) {
+            return Err(Error::fatal("crashed after the spam model write"));
         }
         let issues = if world.shared_spam_store {
             vec![Issue::new(
@@ -2351,15 +2551,18 @@ impl Source for FakeReader {
         cursor: Option<&[u8]>,
         limit: usize,
     ) -> Result<GlobalPage> {
-        let world = lock(&self.target.world);
+        let mut world = lock(&self.target.world);
         Ok(match category {
             GlobalCategory::Telemetry => span_page(&world.spans, cursor, limit),
             GlobalCategory::Queue => queue_page(&world.queued, cursor, limit),
             GlobalCategory::Reports => report_page(&world.reports, cursor, limit),
-            GlobalCategory::SpamModel => match &world.spam_blobs {
-                Some(blobs) => spam_blob_page(blobs, target_side),
-                None => GlobalPage::last(GlobalBatch::SpamModel(world.spam.clone())),
-            },
+            GlobalCategory::SpamModel => {
+                let page = match &world.spam_blobs {
+                    Some(blobs) => spam_blob_page(blobs, target_side),
+                    None => GlobalPage::last(GlobalBatch::SpamModel(world.spam.clone())),
+                };
+                faulted_spam_page(world.spam_read_faults.pop_front(), page)
+            }
             GlobalCategory::Tasks => task_page(&world.tasks, cursor, limit),
         })
     }

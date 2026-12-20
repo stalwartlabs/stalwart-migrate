@@ -53,6 +53,7 @@ run_stats!(
     objects_deleted,
     log_rows,
     blobs_copied,
+    blobs_replaced,
     blob_bytes,
     registry_written,
     registry_dropped,

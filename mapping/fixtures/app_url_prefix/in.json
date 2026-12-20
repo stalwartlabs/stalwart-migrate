@@ -1,0 +1,27 @@
+{
+  "objects": [
+    {
+      "key": "x:Application/b",
+      "value": {
+        "description": "Reserved",
+        "enabled": true,
+        "resourceUrl": "https://github.com/stalwartlabs/webui/releases/latest/download/webui.zip",
+        "urlPrefix": {
+          "/Book/": true,
+          "/admin": true
+        }
+      }
+    },
+    {
+      "key": "x:Application/c",
+      "value": {
+        "description": "Free",
+        "enabled": true,
+        "resourceUrl": "https://github.com/stalwartlabs/webui/releases/latest/download/webui.zip",
+        "urlPrefix": {
+          "/bookings": true
+        }
+      }
+    }
+  ]
+}

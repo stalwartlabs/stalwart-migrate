@@ -42,7 +42,7 @@ fn registry_update(object: &str, id: u64, json: &str, status: RegistryStatus) ->
         source_hash: ContentHash::of(json.as_bytes()),
         target_hash: Some(ContentHash::of(b"target")),
         stored_hash: Some(ContentHash::of(b"stored")),
-        source_json: json.as_bytes().to_vec(),
+        source_json: json.as_bytes().into(),
         status,
     }
 }
@@ -451,6 +451,8 @@ async fn blob_cache_and_global_cursors() {
         .await
         .expect("add");
     assert_eq!(state.blobs_known(vec![a, b]).await, Ok(vec![true, false]));
+    assert_eq!(state.blobs(None, 10).await, Ok(vec![a]));
+    assert_eq!(state.blobs(Some(a), 10).await, Ok(Vec::new()));
 
     assert_eq!(state.global_cursor("queue".into()).await, Ok(None));
     state
@@ -1011,6 +1013,25 @@ async fn development_schema_versions_are_refused() {
     ));
 }
 
+// An interrupted creation leaves no tables behind, so the next run creates the database.
+#[test]
+fn interrupted_creation_leaves_no_tables() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join(super::STATE_FILE);
+    {
+        let conn = rusqlite::Connection::open(&path).expect("conn");
+        conn.execute_batch("PRAGMA max_page_count = 8")
+            .expect("limit");
+        assert!(super::schema::initialize(&conn).is_err());
+    }
+    let tables: i64 = rusqlite::Connection::open(&path)
+        .expect("conn")
+        .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
+        .expect("tables");
+    assert_eq!(tables, 0);
+    assert!(SqliteState::open(dir.path()).is_ok());
+}
+
 #[tokio::test]
 async fn unversioned_database_with_tables_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1169,4 +1190,55 @@ async fn pending_cursor_never_moves_backwards() {
     };
     assert_eq!(last(CursorMode::Pending), Some(25));
     assert_eq!(last(CursorMode::Full), Some(13));
+}
+
+// Only the documents that the last verification found different are listed, and none once a later one passed.
+#[tokio::test]
+async fn mismatched_documents_come_from_the_last_verification() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = SqliteState::open(dir.path()).expect("open");
+    state
+        .update_account(AccountUpdate::StartFull {
+            account_id: 1,
+            full_target: 1,
+            run_id: 1,
+        })
+        .await
+        .expect("start");
+    for (document_id, status, listed) in [
+        (3, RunStatus::Failed, Some(3)),
+        (4, RunStatus::Failed, Some(4)),
+        (5, RunStatus::Interrupted, Some(5)),
+        (6, RunStatus::Ok, None),
+    ] {
+        let verify = state.begin_run(RunMode::Verify).await.expect("begin");
+        let row = ReportRow {
+            severity: Severity::Verify,
+            ..error_row(
+                verify.run_id,
+                Some(1),
+                "mismatch",
+                Some(("email", document_id)),
+            )
+        };
+        let failed = error_row(verify.run_id, Some(1), "failed", Some(("email", 9)));
+        state.add_reports(vec![row, failed]).await.expect("add");
+        state
+            .finish_run(verify.run_id, status, "{}".into())
+            .await
+            .expect("finish");
+        state.begin_run(RunMode::Rollback).await.expect("rollback");
+        let listed: Vec<_> = listed
+            .into_iter()
+            .map(|document_id| FailedDocument {
+                account_id: 1,
+                collection: Collection::Email,
+                document_id,
+            })
+            .collect();
+        assert_eq!(
+            state.mismatched_documents().await.expect("documents"),
+            listed
+        );
+    }
 }

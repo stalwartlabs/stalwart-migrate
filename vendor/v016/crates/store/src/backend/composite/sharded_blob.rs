@@ -67,7 +67,7 @@ impl ShardedBlob {
     }
 
     #[inline(always)]
-    fn get_store(&self, key: &[u8]) -> &BlobStore {
+    pub(crate) fn get_store(&self, key: &[u8]) -> &BlobStore {
         &self.stores[xxhash_rust::xxh3::xxh3_64(key) as usize % self.stores.len()]
     }
 

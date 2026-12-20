@@ -1,0 +1,38 @@
+{
+  "aborted": false,
+  "changes": [
+    {
+      "change": "transformed",
+      "key": "x:Domain/c",
+      "level": "warning",
+      "path": "isEnabled"
+    }
+  ],
+  "deferred": [],
+  "dropped": [],
+  "objects": [
+    {
+      "key": "x:Domain/b",
+      "source": "x:Domain/b",
+      "value": {
+        "enable": true,
+        "name": "example.org"
+      }
+    },
+    {
+      "key": "x:Domain/c",
+      "source": "x:Domain/c",
+      "value": {
+        "enable": false,
+        "name": "example.com"
+      }
+    }
+  ],
+  "questions": [
+    {
+      "answered": true,
+      "key": null,
+      "prompt": "disabled_domains"
+    }
+  ]
+}

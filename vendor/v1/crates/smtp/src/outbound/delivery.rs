@@ -1373,7 +1373,7 @@ impl QueuedMessage {
                         }
                     };
                     let tls_connector = if dane_policy.is_some()
-                        || dane_requires_encryption
+                        || (dane_requires_encryption && !is_mta_sts_enforced)
                         || remote_host.allow_invalid_certs()
                         || (tls_strategy.allow_invalid_certs && !is_mta_sts_enforced)
                     {
@@ -1887,7 +1887,6 @@ impl MessageWrapper {
             rcpt.retry.due = now()
                 + queue.retry[std::cmp::min(rcpt.retry.inner as usize, queue.retry.len() - 1)];
             rcpt.retry.inner += 1;
-            rcpt.expires = queue.expiry;
             rcpt.queue = queue.virtual_queue;
         }
     }

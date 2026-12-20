@@ -454,21 +454,39 @@ impl<'de> serde::Deserialize<'de> for AiReasoning {
 }
 
 #[cfg(feature = "enterprise")]
-impl EnumImpl for AlertEmailType {
+impl EnumImpl for AlertChannelType {
     fn parse(value: &str) -> Option<Self> {
         hashify::map! {
             value.as_bytes(),
-            AlertEmailType,
-            b"Disabled" => AlertEmailType::Disabled,
-            b"Enabled" => AlertEmailType::Enabled,
+            AlertChannelType,
+            b"Disabled" => AlertChannelType::Disabled,
+            b"Email" => AlertChannelType::Email,
+            b"Sms" => AlertChannelType::Sms,
+            b"Telegram" => AlertChannelType::Telegram,
+            b"Matrix" => AlertChannelType::Matrix,
+            b"Webhook" => AlertChannelType::Webhook,
+            b"Ntfy" => AlertChannelType::Ntfy,
+            b"Gotify" => AlertChannelType::Gotify,
+            b"PagerDuty" => AlertChannelType::PagerDuty,
+            b"WhatsApp" => AlertChannelType::WhatsApp,
+            b"Slack" => AlertChannelType::Slack,
         }
         .copied()
     }
 
     fn as_str(&self) -> &'static str {
         match self {
-            AlertEmailType::Disabled => "Disabled",
-            AlertEmailType::Enabled => "Enabled",
+            AlertChannelType::Disabled => "Disabled",
+            AlertChannelType::Email => "Email",
+            AlertChannelType::Sms => "Sms",
+            AlertChannelType::Telegram => "Telegram",
+            AlertChannelType::Matrix => "Matrix",
+            AlertChannelType::Webhook => "Webhook",
+            AlertChannelType::Ntfy => "Ntfy",
+            AlertChannelType::Gotify => "Gotify",
+            AlertChannelType::PagerDuty => "PagerDuty",
+            AlertChannelType::WhatsApp => "WhatsApp",
+            AlertChannelType::Slack => "Slack",
         }
     }
 
@@ -478,17 +496,26 @@ impl EnumImpl for AlertEmailType {
 
     fn from_id(id: u16) -> Option<Self> {
         match id {
-            0 => Some(AlertEmailType::Disabled),
-            1 => Some(AlertEmailType::Enabled),
+            0 => Some(AlertChannelType::Disabled),
+            1 => Some(AlertChannelType::Email),
+            2 => Some(AlertChannelType::Sms),
+            3 => Some(AlertChannelType::Telegram),
+            4 => Some(AlertChannelType::Matrix),
+            5 => Some(AlertChannelType::Webhook),
+            6 => Some(AlertChannelType::Ntfy),
+            7 => Some(AlertChannelType::Gotify),
+            8 => Some(AlertChannelType::PagerDuty),
+            9 => Some(AlertChannelType::WhatsApp),
+            10 => Some(AlertChannelType::Slack),
             _ => None,
         }
     }
 
-    const COUNT: usize = 2;
+    const COUNT: usize = 11;
 }
 
 #[cfg(feature = "enterprise")]
-impl serde::Serialize for AlertEmailType {
+impl serde::Serialize for AlertChannelType {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -498,7 +525,7 @@ impl serde::Serialize for AlertEmailType {
 }
 
 #[cfg(feature = "enterprise")]
-impl<'de> serde::Deserialize<'de> for AlertEmailType {
+impl<'de> serde::Deserialize<'de> for AlertChannelType {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -554,6 +581,131 @@ impl serde::Serialize for AlertEventType {
 
 #[cfg(feature = "enterprise")]
 impl<'de> serde::Deserialize<'de> for AlertEventType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl EnumImpl for AlertSeverity {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            AlertSeverity,
+            b"info" => AlertSeverity::Info,
+            b"warning" => AlertSeverity::Warning,
+            b"error" => AlertSeverity::Error,
+            b"critical" => AlertSeverity::Critical,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            AlertSeverity::Info => "info",
+            AlertSeverity::Warning => "warning",
+            AlertSeverity::Error => "error",
+            AlertSeverity::Critical => "critical",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(AlertSeverity::Info),
+            1 => Some(AlertSeverity::Warning),
+            2 => Some(AlertSeverity::Error),
+            3 => Some(AlertSeverity::Critical),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 4;
+}
+
+#[cfg(feature = "enterprise")]
+impl serde::Serialize for AlertSeverity {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl<'de> serde::Deserialize<'de> for AlertSeverity {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl EnumImpl for AlertWebhookFormat {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            AlertWebhookFormat,
+            b"slack" => AlertWebhookFormat::Slack,
+            b"discord" => AlertWebhookFormat::Discord,
+            b"teams" => AlertWebhookFormat::Teams,
+            b"googleChat" => AlertWebhookFormat::GoogleChat,
+            b"json" => AlertWebhookFormat::Json,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            AlertWebhookFormat::Slack => "slack",
+            AlertWebhookFormat::Discord => "discord",
+            AlertWebhookFormat::Teams => "teams",
+            AlertWebhookFormat::GoogleChat => "googleChat",
+            AlertWebhookFormat::Json => "json",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(AlertWebhookFormat::Slack),
+            1 => Some(AlertWebhookFormat::Discord),
+            2 => Some(AlertWebhookFormat::Teams),
+            3 => Some(AlertWebhookFormat::GoogleChat),
+            4 => Some(AlertWebhookFormat::Json),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 5;
+}
+
+#[cfg(feature = "enterprise")]
+impl serde::Serialize for AlertWebhookFormat {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl<'de> serde::Deserialize<'de> for AlertWebhookFormat {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -1534,6 +1686,1212 @@ impl<'de> serde::Deserialize<'de> for BlockReason {
     }
 }
 
+impl EnumImpl for BookingActor {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingActor,
+            b"booker" => BookingActor::Booker,
+            b"host" => BookingActor::Host,
+            b"admin" => BookingActor::Admin,
+            b"system" => BookingActor::System,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingActor::Booker => "booker",
+            BookingActor::Host => "host",
+            BookingActor::Admin => "admin",
+            BookingActor::System => "system",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingActor::Booker),
+            1 => Some(BookingActor::Host),
+            2 => Some(BookingActor::Admin),
+            3 => Some(BookingActor::System),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 4;
+}
+
+impl serde::Serialize for BookingActor {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingActor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingAudience {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingAudience,
+            b"anyone" => BookingAudience::Anyone,
+            b"signedIn" => BookingAudience::SignedIn,
+            b"organization" => BookingAudience::Organization,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingAudience::Anyone => "anyone",
+            BookingAudience::SignedIn => "signedIn",
+            BookingAudience::Organization => "organization",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingAudience::Anyone),
+            1 => Some(BookingAudience::SignedIn),
+            2 => Some(BookingAudience::Organization),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for BookingAudience {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingAudience {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingCancelReason {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingCancelReason,
+            b"scheduleConflict" => BookingCancelReason::ScheduleConflict,
+            b"notNeeded" => BookingCancelReason::NotNeeded,
+            b"wentElsewhere" => BookingCancelReason::WentElsewhere,
+            b"other" => BookingCancelReason::Other,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingCancelReason::ScheduleConflict => "scheduleConflict",
+            BookingCancelReason::NotNeeded => "notNeeded",
+            BookingCancelReason::WentElsewhere => "wentElsewhere",
+            BookingCancelReason::Other => "other",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingCancelReason::ScheduleConflict),
+            1 => Some(BookingCancelReason::NotNeeded),
+            2 => Some(BookingCancelReason::WentElsewhere),
+            3 => Some(BookingCancelReason::Other),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 4;
+}
+
+impl serde::Serialize for BookingCancelReason {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingCancelReason {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingEmailVerification {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingEmailVerification,
+            b"off" => BookingEmailVerification::Off,
+            b"code" => BookingEmailVerification::Code,
+            b"link" => BookingEmailVerification::Link,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingEmailVerification::Off => "off",
+            BookingEmailVerification::Code => "code",
+            BookingEmailVerification::Link => "link",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingEmailVerification::Off),
+            1 => Some(BookingEmailVerification::Code),
+            2 => Some(BookingEmailVerification::Link),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for BookingEmailVerification {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingEmailVerification {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingHistoryAction {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingHistoryAction,
+            b"created" => BookingHistoryAction::Created,
+            b"verified" => BookingHistoryAction::Verified,
+            b"approved" => BookingHistoryAction::Approved,
+            b"declined" => BookingHistoryAction::Declined,
+            b"rescheduled" => BookingHistoryAction::Rescheduled,
+            b"reassigned" => BookingHistoryAction::Reassigned,
+            b"rescheduleRequested" => BookingHistoryAction::RescheduleRequested,
+            b"cancelled" => BookingHistoryAction::Cancelled,
+            b"expired" => BookingHistoryAction::Expired,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingHistoryAction::Created => "created",
+            BookingHistoryAction::Verified => "verified",
+            BookingHistoryAction::Approved => "approved",
+            BookingHistoryAction::Declined => "declined",
+            BookingHistoryAction::Rescheduled => "rescheduled",
+            BookingHistoryAction::Reassigned => "reassigned",
+            BookingHistoryAction::RescheduleRequested => "rescheduleRequested",
+            BookingHistoryAction::Cancelled => "cancelled",
+            BookingHistoryAction::Expired => "expired",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingHistoryAction::Created),
+            1 => Some(BookingHistoryAction::Verified),
+            2 => Some(BookingHistoryAction::Approved),
+            3 => Some(BookingHistoryAction::Declined),
+            4 => Some(BookingHistoryAction::Rescheduled),
+            5 => Some(BookingHistoryAction::Reassigned),
+            6 => Some(BookingHistoryAction::RescheduleRequested),
+            7 => Some(BookingHistoryAction::Cancelled),
+            8 => Some(BookingHistoryAction::Expired),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 9;
+}
+
+impl serde::Serialize for BookingHistoryAction {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingHistoryAction {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingHostRole {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingHostRole,
+            b"required" => BookingHostRole::Required,
+            b"optional" => BookingHostRole::Optional,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingHostRole::Required => "required",
+            BookingHostRole::Optional => "optional",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingHostRole::Required),
+            1 => Some(BookingHostRole::Optional),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+impl serde::Serialize for BookingHostRole {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingHostRole {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingHostStatus {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingHostStatus,
+            b"pending" => BookingHostStatus::Pending,
+            b"accepted" => BookingHostStatus::Accepted,
+            b"declined" => BookingHostStatus::Declined,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingHostStatus::Pending => "pending",
+            BookingHostStatus::Accepted => "accepted",
+            BookingHostStatus::Declined => "declined",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingHostStatus::Pending),
+            1 => Some(BookingHostStatus::Accepted),
+            2 => Some(BookingHostStatus::Declined),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for BookingHostStatus {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingHostStatus {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingInvitationMode {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingInvitationMode,
+            b"invitation" => BookingInvitationMode::Invitation,
+            b"email" => BookingInvitationMode::Email,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingInvitationMode::Invitation => "invitation",
+            BookingInvitationMode::Email => "email",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingInvitationMode::Invitation),
+            1 => Some(BookingInvitationMode::Email),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+impl serde::Serialize for BookingInvitationMode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingInvitationMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingKindType {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingKindType,
+            b"OneOnOne" => BookingKindType::OneOnOne,
+            b"Group" => BookingKindType::Group,
+            b"Collective" => BookingKindType::Collective,
+            b"RoundRobin" => BookingKindType::RoundRobin,
+            b"Resource" => BookingKindType::Resource,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingKindType::OneOnOne => "OneOnOne",
+            BookingKindType::Group => "Group",
+            BookingKindType::Collective => "Collective",
+            BookingKindType::RoundRobin => "RoundRobin",
+            BookingKindType::Resource => "Resource",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingKindType::OneOnOne),
+            1 => Some(BookingKindType::Group),
+            2 => Some(BookingKindType::Collective),
+            3 => Some(BookingKindType::RoundRobin),
+            4 => Some(BookingKindType::Resource),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 5;
+}
+
+impl serde::Serialize for BookingKindType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingKindType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingLocationType {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingLocationType,
+            b"InPerson" => BookingLocationType::InPerson,
+            b"AttendeeAddress" => BookingLocationType::AttendeeAddress,
+            b"PhoneHostCalls" => BookingLocationType::PhoneHostCalls,
+            b"PhoneBookerCalls" => BookingLocationType::PhoneBookerCalls,
+            b"Video" => BookingLocationType::Video,
+            b"Custom" => BookingLocationType::Custom,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingLocationType::InPerson => "InPerson",
+            BookingLocationType::AttendeeAddress => "AttendeeAddress",
+            BookingLocationType::PhoneHostCalls => "PhoneHostCalls",
+            BookingLocationType::PhoneBookerCalls => "PhoneBookerCalls",
+            BookingLocationType::Video => "Video",
+            BookingLocationType::Custom => "Custom",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingLocationType::InPerson),
+            1 => Some(BookingLocationType::AttendeeAddress),
+            2 => Some(BookingLocationType::PhoneHostCalls),
+            3 => Some(BookingLocationType::PhoneBookerCalls),
+            4 => Some(BookingLocationType::Video),
+            5 => Some(BookingLocationType::Custom),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 6;
+}
+
+impl serde::Serialize for BookingLocationType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingLocationType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingReasonMode {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingReasonMode,
+            b"hidden" => BookingReasonMode::Hidden,
+            b"optional" => BookingReasonMode::Optional,
+            b"required" => BookingReasonMode::Required,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingReasonMode::Hidden => "hidden",
+            BookingReasonMode::Optional => "optional",
+            BookingReasonMode::Required => "required",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingReasonMode::Hidden),
+            1 => Some(BookingReasonMode::Optional),
+            2 => Some(BookingReasonMode::Required),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for BookingReasonMode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingReasonMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingRecipient {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingRecipient,
+            b"booker" => BookingRecipient::Booker,
+            b"guests" => BookingRecipient::Guests,
+            b"hosts" => BookingRecipient::Hosts,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingRecipient::Booker => "booker",
+            BookingRecipient::Guests => "guests",
+            BookingRecipient::Hosts => "hosts",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingRecipient::Booker),
+            1 => Some(BookingRecipient::Guests),
+            2 => Some(BookingRecipient::Hosts),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for BookingRecipient {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingRecipient {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingSection {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingSection,
+            b"details" => BookingSection::Details,
+            b"durations" => BookingSection::Durations,
+            b"availability" => BookingSection::Availability,
+            b"locations" => BookingSection::Locations,
+            b"form" => BookingSection::Form,
+            b"confirmation" => BookingSection::Confirmation,
+            b"changes" => BookingSection::Changes,
+            b"reminders" => BookingSection::Reminders,
+            b"retention" => BookingSection::Retention,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingSection::Details => "details",
+            BookingSection::Durations => "durations",
+            BookingSection::Availability => "availability",
+            BookingSection::Locations => "locations",
+            BookingSection::Form => "form",
+            BookingSection::Confirmation => "confirmation",
+            BookingSection::Changes => "changes",
+            BookingSection::Reminders => "reminders",
+            BookingSection::Retention => "retention",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingSection::Details),
+            1 => Some(BookingSection::Durations),
+            2 => Some(BookingSection::Availability),
+            3 => Some(BookingSection::Locations),
+            4 => Some(BookingSection::Form),
+            5 => Some(BookingSection::Confirmation),
+            6 => Some(BookingSection::Changes),
+            7 => Some(BookingSection::Reminders),
+            8 => Some(BookingSection::Retention),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 9;
+}
+
+impl serde::Serialize for BookingSection {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingSection {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingStatus {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingStatus,
+            b"awaitingVerification" => BookingStatus::AwaitingVerification,
+            b"awaitingApproval" => BookingStatus::AwaitingApproval,
+            b"confirmed" => BookingStatus::Confirmed,
+            b"rescheduleRequested" => BookingStatus::RescheduleRequested,
+            b"declined" => BookingStatus::Declined,
+            b"cancelled" => BookingStatus::Cancelled,
+            b"expired" => BookingStatus::Expired,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingStatus::AwaitingVerification => "awaitingVerification",
+            BookingStatus::AwaitingApproval => "awaitingApproval",
+            BookingStatus::Confirmed => "confirmed",
+            BookingStatus::RescheduleRequested => "rescheduleRequested",
+            BookingStatus::Declined => "declined",
+            BookingStatus::Cancelled => "cancelled",
+            BookingStatus::Expired => "expired",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingStatus::AwaitingVerification),
+            1 => Some(BookingStatus::AwaitingApproval),
+            2 => Some(BookingStatus::Confirmed),
+            3 => Some(BookingStatus::RescheduleRequested),
+            4 => Some(BookingStatus::Declined),
+            5 => Some(BookingStatus::Cancelled),
+            6 => Some(BookingStatus::Expired),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 7;
+}
+
+impl serde::Serialize for BookingStatus {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingStatus {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for BookingVisibility {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BookingVisibility,
+            b"listed" => BookingVisibility::Listed,
+            b"unlisted" => BookingVisibility::Unlisted,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BookingVisibility::Listed => "listed",
+            BookingVisibility::Unlisted => "unlisted",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BookingVisibility::Listed),
+            1 => Some(BookingVisibility::Unlisted),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+impl serde::Serialize for BookingVisibility {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BookingVisibility {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+impl EnumImpl for BrandColorScheme {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BrandColorScheme,
+            b"auto" => BrandColorScheme::Auto,
+            b"light" => BrandColorScheme::Light,
+            b"dark" => BrandColorScheme::Dark,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BrandColorScheme::Auto => "auto",
+            BrandColorScheme::Light => "light",
+            BrandColorScheme::Dark => "dark",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BrandColorScheme::Auto),
+            1 => Some(BrandColorScheme::Light),
+            2 => Some(BrandColorScheme::Dark),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+#[cfg(feature = "enterprise")]
+impl serde::Serialize for BrandColorScheme {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl<'de> serde::Deserialize<'de> for BrandColorScheme {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl EnumImpl for BrandCorners {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BrandCorners,
+            b"rounded" => BrandCorners::Rounded,
+            b"sharp" => BrandCorners::Sharp,
+            b"pill" => BrandCorners::Pill,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BrandCorners::Rounded => "rounded",
+            BrandCorners::Sharp => "sharp",
+            BrandCorners::Pill => "pill",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BrandCorners::Rounded),
+            1 => Some(BrandCorners::Sharp),
+            2 => Some(BrandCorners::Pill),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+#[cfg(feature = "enterprise")]
+impl serde::Serialize for BrandCorners {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl<'de> serde::Deserialize<'de> for BrandCorners {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl EnumImpl for BrandField {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BrandField,
+            b"displayName" => BrandField::DisplayName,
+            b"logo" => BrandField::Logo,
+            b"logoDark" => BrandField::LogoDark,
+            b"icon" => BrandField::Icon,
+            b"accentColor" => BrandField::AccentColor,
+            b"accentColorDark" => BrandField::AccentColorDark,
+            b"font" => BrandField::Font,
+            b"corners" => BrandField::Corners,
+            b"colorScheme" => BrandField::ColorScheme,
+            b"footerText" => BrandField::FooterText,
+            b"links" => BrandField::Links,
+            b"cookieNotice" => BrandField::CookieNotice,
+            b"hidePoweredBy" => BrandField::HidePoweredBy,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BrandField::DisplayName => "displayName",
+            BrandField::Logo => "logo",
+            BrandField::LogoDark => "logoDark",
+            BrandField::Icon => "icon",
+            BrandField::AccentColor => "accentColor",
+            BrandField::AccentColorDark => "accentColorDark",
+            BrandField::Font => "font",
+            BrandField::Corners => "corners",
+            BrandField::ColorScheme => "colorScheme",
+            BrandField::FooterText => "footerText",
+            BrandField::Links => "links",
+            BrandField::CookieNotice => "cookieNotice",
+            BrandField::HidePoweredBy => "hidePoweredBy",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BrandField::DisplayName),
+            1 => Some(BrandField::Logo),
+            2 => Some(BrandField::LogoDark),
+            3 => Some(BrandField::Icon),
+            4 => Some(BrandField::AccentColor),
+            5 => Some(BrandField::AccentColorDark),
+            6 => Some(BrandField::Font),
+            7 => Some(BrandField::Corners),
+            8 => Some(BrandField::ColorScheme),
+            9 => Some(BrandField::FooterText),
+            10 => Some(BrandField::Links),
+            11 => Some(BrandField::CookieNotice),
+            12 => Some(BrandField::HidePoweredBy),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 13;
+}
+
+#[cfg(feature = "enterprise")]
+impl serde::Serialize for BrandField {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl<'de> serde::Deserialize<'de> for BrandField {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl EnumImpl for BrandFieldAccess {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BrandFieldAccess,
+            b"admins" => BrandFieldAccess::Admins,
+            b"locked" => BrandFieldAccess::Locked,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BrandFieldAccess::Admins => "admins",
+            BrandFieldAccess::Locked => "locked",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BrandFieldAccess::Admins),
+            1 => Some(BrandFieldAccess::Locked),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+#[cfg(feature = "enterprise")]
+impl serde::Serialize for BrandFieldAccess {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl<'de> serde::Deserialize<'de> for BrandFieldAccess {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl EnumImpl for BrandFont {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            BrandFont,
+            b"system" => BrandFont::System,
+            b"inter" => BrandFont::Inter,
+            b"plusJakartaSans" => BrandFont::PlusJakartaSans,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            BrandFont::System => "system",
+            BrandFont::Inter => "inter",
+            BrandFont::PlusJakartaSans => "plusJakartaSans",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(BrandFont::System),
+            1 => Some(BrandFont::Inter),
+            2 => Some(BrandFont::PlusJakartaSans),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+#[cfg(feature = "enterprise")]
+impl serde::Serialize for BrandFont {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl<'de> serde::Deserialize<'de> for BrandFont {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+// SPDX-SnippetEnd
 impl EnumImpl for CacheSwapType {
     fn parse(value: &str) -> Option<Self> {
         hashify::map! {
@@ -1583,6 +2941,61 @@ impl serde::Serialize for CacheSwapType {
 }
 
 impl<'de> serde::Deserialize<'de> for CacheSwapType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for CaptchaMode {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            CaptchaMode,
+            b"adaptive" => CaptchaMode::Adaptive,
+            b"always" => CaptchaMode::Always,
+            b"disabled" => CaptchaMode::Disabled,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            CaptchaMode::Adaptive => "adaptive",
+            CaptchaMode::Always => "always",
+            CaptchaMode::Disabled => "disabled",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(CaptchaMode::Adaptive),
+            1 => Some(CaptchaMode::Always),
+            2 => Some(CaptchaMode::Disabled),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for CaptchaMode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CaptchaMode {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -1992,6 +3405,61 @@ impl serde::Serialize for CompressionAlgo {
 }
 
 impl<'de> serde::Deserialize<'de> for CompressionAlgo {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for ConferenceSettingType {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            ConferenceSettingType,
+            b"Default" => ConferenceSettingType::Default,
+            b"Provider" => ConferenceSettingType::Provider,
+            b"Link" => ConferenceSettingType::Link,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            ConferenceSettingType::Default => "Default",
+            ConferenceSettingType::Provider => "Provider",
+            ConferenceSettingType::Link => "Link",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(ConferenceSettingType::Default),
+            1 => Some(ConferenceSettingType::Provider),
+            2 => Some(ConferenceSettingType::Link),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for ConferenceSettingType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ConferenceSettingType {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -4956,6 +6424,88 @@ impl<'de> serde::Deserialize<'de> for FailureReportingOption {
     }
 }
 
+impl EnumImpl for FormQuestionKind {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            FormQuestionKind,
+            b"shortText" => FormQuestionKind::ShortText,
+            b"longText" => FormQuestionKind::LongText,
+            b"singleChoice" => FormQuestionKind::SingleChoice,
+            b"multipleChoice" => FormQuestionKind::MultipleChoice,
+            b"dropdown" => FormQuestionKind::Dropdown,
+            b"checkbox" => FormQuestionKind::Checkbox,
+            b"number" => FormQuestionKind::Number,
+            b"date" => FormQuestionKind::Date,
+            b"phone" => FormQuestionKind::Phone,
+            b"email" => FormQuestionKind::Email,
+            b"url" => FormQuestionKind::Url,
+            b"address" => FormQuestionKind::Address,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            FormQuestionKind::ShortText => "shortText",
+            FormQuestionKind::LongText => "longText",
+            FormQuestionKind::SingleChoice => "singleChoice",
+            FormQuestionKind::MultipleChoice => "multipleChoice",
+            FormQuestionKind::Dropdown => "dropdown",
+            FormQuestionKind::Checkbox => "checkbox",
+            FormQuestionKind::Number => "number",
+            FormQuestionKind::Date => "date",
+            FormQuestionKind::Phone => "phone",
+            FormQuestionKind::Email => "email",
+            FormQuestionKind::Url => "url",
+            FormQuestionKind::Address => "address",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(FormQuestionKind::ShortText),
+            1 => Some(FormQuestionKind::LongText),
+            2 => Some(FormQuestionKind::SingleChoice),
+            3 => Some(FormQuestionKind::MultipleChoice),
+            4 => Some(FormQuestionKind::Dropdown),
+            5 => Some(FormQuestionKind::Checkbox),
+            6 => Some(FormQuestionKind::Number),
+            7 => Some(FormQuestionKind::Date),
+            8 => Some(FormQuestionKind::Phone),
+            9 => Some(FormQuestionKind::Email),
+            10 => Some(FormQuestionKind::Url),
+            11 => Some(FormQuestionKind::Address),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 12;
+}
+
+impl serde::Serialize for FormQuestionKind {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FormQuestionKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
 impl EnumImpl for FoundationDbClusterType {
     fn parse(value: &str) -> Option<Self> {
         hashify::map! {
@@ -5289,6 +6839,61 @@ impl<'de> serde::Deserialize<'de> for HttpLookupFormatType {
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+impl EnumImpl for HttpSmsEncoding {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            HttpSmsEncoding,
+            b"form" => HttpSmsEncoding::Form,
+            b"json" => HttpSmsEncoding::Json,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            HttpSmsEncoding::Form => "form",
+            HttpSmsEncoding::Json => "json",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(HttpSmsEncoding::Form),
+            1 => Some(HttpSmsEncoding::Json),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+#[cfg(feature = "enterprise")]
+impl serde::Serialize for HttpSmsEncoding {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl<'de> serde::Deserialize<'de> for HttpSmsEncoding {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
 #[cfg(feature = "enterprise")]
 impl EnumImpl for InMemoryStoreBaseType {
     fn parse(value: &str) -> Option<Self> {
@@ -7847,6 +9452,77 @@ impl<'de> serde::Deserialize<'de> for MessageFlag {
     }
 }
 
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+impl EnumImpl for MessagingGatewayType {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            MessagingGatewayType,
+            b"Twilio" => MessagingGatewayType::Twilio,
+            b"Http" => MessagingGatewayType::Http,
+            b"Telegram" => MessagingGatewayType::Telegram,
+            b"Matrix" => MessagingGatewayType::Matrix,
+            b"WhatsApp" => MessagingGatewayType::WhatsApp,
+            b"Slack" => MessagingGatewayType::Slack,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            MessagingGatewayType::Twilio => "Twilio",
+            MessagingGatewayType::Http => "Http",
+            MessagingGatewayType::Telegram => "Telegram",
+            MessagingGatewayType::Matrix => "Matrix",
+            MessagingGatewayType::WhatsApp => "WhatsApp",
+            MessagingGatewayType::Slack => "Slack",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(MessagingGatewayType::Twilio),
+            1 => Some(MessagingGatewayType::Http),
+            2 => Some(MessagingGatewayType::Telegram),
+            3 => Some(MessagingGatewayType::Matrix),
+            4 => Some(MessagingGatewayType::WhatsApp),
+            5 => Some(MessagingGatewayType::Slack),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 6;
+}
+
+#[cfg(feature = "enterprise")]
+impl serde::Serialize for MessagingGatewayType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl<'de> serde::Deserialize<'de> for MessagingGatewayType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+// SPDX-SnippetEnd
 impl EnumImpl for MetadataDataType {
     fn parse(value: &str) -> Option<Self> {
         hashify::map! {
@@ -9460,6 +11136,65 @@ impl<'de> serde::Deserialize<'de> for OvhEndpoint {
     }
 }
 
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+impl EnumImpl for PagerDutyRegion {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PagerDutyRegion,
+            b"us" => PagerDutyRegion::Us,
+            b"eu" => PagerDutyRegion::Eu,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PagerDutyRegion::Us => "us",
+            PagerDutyRegion::Eu => "eu",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PagerDutyRegion::Us),
+            1 => Some(PagerDutyRegion::Eu),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+#[cfg(feature = "enterprise")]
+impl serde::Serialize for PagerDutyRegion {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl<'de> serde::Deserialize<'de> for PagerDutyRegion {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+// SPDX-SnippetEnd
 impl EnumImpl for PasskeyAlgorithm {
     fn parse(value: &str) -> Option<Self> {
         hashify::map! {
@@ -9655,6 +11390,10 @@ impl EnumImpl for Permission {
             b"calendarAlarmsSend" => Permission::CalendarAlarmsSend,
             b"calendarSchedulingSend" => Permission::CalendarSchedulingSend,
             b"calendarSchedulingReceive" => Permission::CalendarSchedulingReceive,
+            b"calendarBookingPublish" => Permission::CalendarBookingPublish,
+            b"calendarBookingManageTemplates" => Permission::CalendarBookingManageTemplates,
+            b"calendarPollPublicLink" => Permission::CalendarPollPublicLink,
+            b"calendarPollInvite" => Permission::CalendarPollInvite,
             b"jmapPushSubscriptionGet" => Permission::JmapPushSubscriptionGet,
             b"jmapPushSubscriptionCreate" => Permission::JmapPushSubscriptionCreate,
             b"jmapPushSubscriptionUpdate" => Permission::JmapPushSubscriptionUpdate,
@@ -9945,8 +11684,24 @@ impl EnumImpl for Permission {
             b"sysBlockedSenderCreate" => Permission::SysBlockedSenderCreate,
             b"sysBlockedSenderDestroy" => Permission::SysBlockedSenderDestroy,
             b"sysBlockedSenderQuery" => Permission::SysBlockedSenderQuery,
+            b"sysBookingGet" => Permission::SysBookingGet,
+            b"sysBookingCreate" => Permission::SysBookingCreate,
+            b"sysBookingUpdate" => Permission::SysBookingUpdate,
+            b"sysBookingDestroy" => Permission::SysBookingDestroy,
+            b"sysBookingQuery" => Permission::SysBookingQuery,
+            b"sysBookingPageGet" => Permission::SysBookingPageGet,
+            b"sysBookingPageCreate" => Permission::SysBookingPageCreate,
+            b"sysBookingPageUpdate" => Permission::SysBookingPageUpdate,
+            b"sysBookingPageDestroy" => Permission::SysBookingPageDestroy,
+            b"sysBookingPageQuery" => Permission::SysBookingPageQuery,
+            b"sysBookingProfileGet" => Permission::SysBookingProfileGet,
+            b"sysBookingProfileUpdate" => Permission::SysBookingProfileUpdate,
+            b"sysBookingSlotGet" => Permission::SysBookingSlotGet,
+            b"sysBookingSlotQuery" => Permission::SysBookingSlotQuery,
             b"sysBootstrapGet" => Permission::SysBootstrapGet,
             b"sysBootstrapUpdate" => Permission::SysBootstrapUpdate,
+            b"sysBrandingGet" => Permission::SysBrandingGet,
+            b"sysBrandingUpdate" => Permission::SysBrandingUpdate,
             b"sysCacheGet" => Permission::SysCacheGet,
             b"sysCacheUpdate" => Permission::SysCacheUpdate,
             b"sysCalendarGet" => Permission::SysCalendarGet,
@@ -10075,6 +11830,11 @@ impl EnumImpl for Permission {
             b"sysMemoryLookupKeyValueUpdate" => Permission::SysMemoryLookupKeyValueUpdate,
             b"sysMemoryLookupKeyValueDestroy" => Permission::SysMemoryLookupKeyValueDestroy,
             b"sysMemoryLookupKeyValueQuery" => Permission::SysMemoryLookupKeyValueQuery,
+            b"sysMessagingGatewayGet" => Permission::SysMessagingGatewayGet,
+            b"sysMessagingGatewayCreate" => Permission::SysMessagingGatewayCreate,
+            b"sysMessagingGatewayUpdate" => Permission::SysMessagingGatewayUpdate,
+            b"sysMessagingGatewayDestroy" => Permission::SysMessagingGatewayDestroy,
+            b"sysMessagingGatewayQuery" => Permission::SysMessagingGatewayQuery,
             b"sysMetadataGet" => Permission::SysMetadataGet,
             b"sysMetadataUpdate" => Permission::SysMetadataUpdate,
             b"sysMetricGet" => Permission::SysMetricGet,
@@ -10173,11 +11933,26 @@ impl EnumImpl for Permission {
             b"sysPasskeyUpdate" => Permission::SysPasskeyUpdate,
             b"sysPasskeyDestroy" => Permission::SysPasskeyDestroy,
             b"sysPasskeyQuery" => Permission::SysPasskeyQuery,
+            b"sysPollGet" => Permission::SysPollGet,
+            b"sysPollCreate" => Permission::SysPollCreate,
+            b"sysPollUpdate" => Permission::SysPollUpdate,
+            b"sysPollDestroy" => Permission::SysPollDestroy,
+            b"sysPollQuery" => Permission::SysPollQuery,
+            b"sysPollResponseGet" => Permission::SysPollResponseGet,
+            b"sysPollResponseCreate" => Permission::SysPollResponseCreate,
+            b"sysPollResponseUpdate" => Permission::SysPollResponseUpdate,
+            b"sysPollResponseDestroy" => Permission::SysPollResponseDestroy,
+            b"sysPollResponseQuery" => Permission::SysPollResponseQuery,
             b"sysPublicKeyGet" => Permission::SysPublicKeyGet,
             b"sysPublicKeyCreate" => Permission::SysPublicKeyCreate,
             b"sysPublicKeyUpdate" => Permission::SysPublicKeyUpdate,
             b"sysPublicKeyDestroy" => Permission::SysPublicKeyDestroy,
             b"sysPublicKeyQuery" => Permission::SysPublicKeyQuery,
+            b"sysPublicOptOutGet" => Permission::SysPublicOptOutGet,
+            b"sysPublicOptOutCreate" => Permission::SysPublicOptOutCreate,
+            b"sysPublicOptOutUpdate" => Permission::SysPublicOptOutUpdate,
+            b"sysPublicOptOutDestroy" => Permission::SysPublicOptOutDestroy,
+            b"sysPublicOptOutQuery" => Permission::SysPublicOptOutQuery,
             b"sysQueuedMessageGet" => Permission::SysQueuedMessageGet,
             b"sysQueuedMessageUpdate" => Permission::SysQueuedMessageUpdate,
             b"sysQueuedMessageDestroy" => Permission::SysQueuedMessageDestroy,
@@ -10290,6 +12065,9 @@ impl EnumImpl for Permission {
             b"taskTlsReportWindow" => Permission::TaskTlsReportWindow,
             b"taskExternalPublicKeyMaintenance" => Permission::TaskExternalPublicKeyMaintenance,
             b"taskBlobRecode" => Permission::TaskBlobRecode,
+            b"taskBookingMessage" => Permission::TaskBookingMessage,
+            b"taskBookingTimeout" => Permission::TaskBookingTimeout,
+            b"taskPollMessage" => Permission::TaskPollMessage,
             b"sysTaskGet" => Permission::SysTaskGet,
             b"sysTaskCreate" => Permission::SysTaskCreate,
             b"sysTaskUpdate" => Permission::SysTaskUpdate,
@@ -10320,6 +12098,11 @@ impl EnumImpl for Permission {
             b"sysTracerQuery" => Permission::SysTracerQuery,
             b"sysTracingStoreGet" => Permission::SysTracingStoreGet,
             b"sysTracingStoreUpdate" => Permission::SysTracingStoreUpdate,
+            b"sysVideoProviderGet" => Permission::SysVideoProviderGet,
+            b"sysVideoProviderCreate" => Permission::SysVideoProviderCreate,
+            b"sysVideoProviderUpdate" => Permission::SysVideoProviderUpdate,
+            b"sysVideoProviderDestroy" => Permission::SysVideoProviderDestroy,
+            b"sysVideoProviderQuery" => Permission::SysVideoProviderQuery,
             b"sysWebDavGet" => Permission::SysWebDavGet,
             b"sysWebDavUpdate" => Permission::SysWebDavUpdate,
             b"sysWebHookGet" => Permission::SysWebHookGet,
@@ -10348,6 +12131,10 @@ impl EnumImpl for Permission {
             b"calendarAlarmsSend" => Permission::CalendarAlarmsSend,
             b"calendarSchedulingSend" => Permission::CalendarSchedulingSend,
             b"calendarSchedulingReceive" => Permission::CalendarSchedulingReceive,
+            b"calendarBookingPublish" => Permission::CalendarBookingPublish,
+            b"calendarBookingManageTemplates" => Permission::CalendarBookingManageTemplates,
+            b"calendarPollPublicLink" => Permission::CalendarPollPublicLink,
+            b"calendarPollInvite" => Permission::CalendarPollInvite,
             b"jmapPushSubscriptionGet" => Permission::JmapPushSubscriptionGet,
             b"jmapPushSubscriptionCreate" => Permission::JmapPushSubscriptionCreate,
             b"jmapPushSubscriptionUpdate" => Permission::JmapPushSubscriptionUpdate,
@@ -10621,8 +12408,24 @@ impl EnumImpl for Permission {
             b"sysBlockedSenderCreate" => Permission::SysBlockedSenderCreate,
             b"sysBlockedSenderDestroy" => Permission::SysBlockedSenderDestroy,
             b"sysBlockedSenderQuery" => Permission::SysBlockedSenderQuery,
+            b"sysBookingGet" => Permission::SysBookingGet,
+            b"sysBookingCreate" => Permission::SysBookingCreate,
+            b"sysBookingUpdate" => Permission::SysBookingUpdate,
+            b"sysBookingDestroy" => Permission::SysBookingDestroy,
+            b"sysBookingQuery" => Permission::SysBookingQuery,
+            b"sysBookingPageGet" => Permission::SysBookingPageGet,
+            b"sysBookingPageCreate" => Permission::SysBookingPageCreate,
+            b"sysBookingPageUpdate" => Permission::SysBookingPageUpdate,
+            b"sysBookingPageDestroy" => Permission::SysBookingPageDestroy,
+            b"sysBookingPageQuery" => Permission::SysBookingPageQuery,
+            b"sysBookingProfileGet" => Permission::SysBookingProfileGet,
+            b"sysBookingProfileUpdate" => Permission::SysBookingProfileUpdate,
+            b"sysBookingSlotGet" => Permission::SysBookingSlotGet,
+            b"sysBookingSlotQuery" => Permission::SysBookingSlotQuery,
             b"sysBootstrapGet" => Permission::SysBootstrapGet,
             b"sysBootstrapUpdate" => Permission::SysBootstrapUpdate,
+            b"sysBrandingGet" => Permission::SysBrandingGet,
+            b"sysBrandingUpdate" => Permission::SysBrandingUpdate,
             b"sysCacheGet" => Permission::SysCacheGet,
             b"sysCacheUpdate" => Permission::SysCacheUpdate,
             b"sysCalendarGet" => Permission::SysCalendarGet,
@@ -10843,11 +12646,26 @@ impl EnumImpl for Permission {
             b"sysPasskeyUpdate" => Permission::SysPasskeyUpdate,
             b"sysPasskeyDestroy" => Permission::SysPasskeyDestroy,
             b"sysPasskeyQuery" => Permission::SysPasskeyQuery,
+            b"sysPollGet" => Permission::SysPollGet,
+            b"sysPollCreate" => Permission::SysPollCreate,
+            b"sysPollUpdate" => Permission::SysPollUpdate,
+            b"sysPollDestroy" => Permission::SysPollDestroy,
+            b"sysPollQuery" => Permission::SysPollQuery,
+            b"sysPollResponseGet" => Permission::SysPollResponseGet,
+            b"sysPollResponseCreate" => Permission::SysPollResponseCreate,
+            b"sysPollResponseUpdate" => Permission::SysPollResponseUpdate,
+            b"sysPollResponseDestroy" => Permission::SysPollResponseDestroy,
+            b"sysPollResponseQuery" => Permission::SysPollResponseQuery,
             b"sysPublicKeyGet" => Permission::SysPublicKeyGet,
             b"sysPublicKeyCreate" => Permission::SysPublicKeyCreate,
             b"sysPublicKeyUpdate" => Permission::SysPublicKeyUpdate,
             b"sysPublicKeyDestroy" => Permission::SysPublicKeyDestroy,
             b"sysPublicKeyQuery" => Permission::SysPublicKeyQuery,
+            b"sysPublicOptOutGet" => Permission::SysPublicOptOutGet,
+            b"sysPublicOptOutCreate" => Permission::SysPublicOptOutCreate,
+            b"sysPublicOptOutUpdate" => Permission::SysPublicOptOutUpdate,
+            b"sysPublicOptOutDestroy" => Permission::SysPublicOptOutDestroy,
+            b"sysPublicOptOutQuery" => Permission::SysPublicOptOutQuery,
             b"sysQueuedMessageGet" => Permission::SysQueuedMessageGet,
             b"sysQueuedMessageUpdate" => Permission::SysQueuedMessageUpdate,
             b"sysQueuedMessageDestroy" => Permission::SysQueuedMessageDestroy,
@@ -10956,6 +12774,9 @@ impl EnumImpl for Permission {
             b"taskTlsReportWindow" => Permission::TaskTlsReportWindow,
             b"taskExternalPublicKeyMaintenance" => Permission::TaskExternalPublicKeyMaintenance,
             b"taskBlobRecode" => Permission::TaskBlobRecode,
+            b"taskBookingMessage" => Permission::TaskBookingMessage,
+            b"taskBookingTimeout" => Permission::TaskBookingTimeout,
+            b"taskPollMessage" => Permission::TaskPollMessage,
             b"sysTaskGet" => Permission::SysTaskGet,
             b"sysTaskCreate" => Permission::SysTaskCreate,
             b"sysTaskUpdate" => Permission::SysTaskUpdate,
@@ -10977,6 +12798,11 @@ impl EnumImpl for Permission {
             b"sysTracerUpdate" => Permission::SysTracerUpdate,
             b"sysTracerDestroy" => Permission::SysTracerDestroy,
             b"sysTracerQuery" => Permission::SysTracerQuery,
+            b"sysVideoProviderGet" => Permission::SysVideoProviderGet,
+            b"sysVideoProviderCreate" => Permission::SysVideoProviderCreate,
+            b"sysVideoProviderUpdate" => Permission::SysVideoProviderUpdate,
+            b"sysVideoProviderDestroy" => Permission::SysVideoProviderDestroy,
+            b"sysVideoProviderQuery" => Permission::SysVideoProviderQuery,
             b"sysWebDavGet" => Permission::SysWebDavGet,
             b"sysWebDavUpdate" => Permission::SysWebDavUpdate,
             b"sysWebHookGet" => Permission::SysWebHookGet,
@@ -11007,6 +12833,10 @@ impl EnumImpl for Permission {
             Permission::CalendarAlarmsSend => "calendarAlarmsSend",
             Permission::CalendarSchedulingSend => "calendarSchedulingSend",
             Permission::CalendarSchedulingReceive => "calendarSchedulingReceive",
+            Permission::CalendarBookingPublish => "calendarBookingPublish",
+            Permission::CalendarBookingManageTemplates => "calendarBookingManageTemplates",
+            Permission::CalendarPollPublicLink => "calendarPollPublicLink",
+            Permission::CalendarPollInvite => "calendarPollInvite",
             Permission::JmapPushSubscriptionGet => "jmapPushSubscriptionGet",
             Permission::JmapPushSubscriptionCreate => "jmapPushSubscriptionCreate",
             Permission::JmapPushSubscriptionUpdate => "jmapPushSubscriptionUpdate",
@@ -11340,8 +13170,24 @@ impl EnumImpl for Permission {
             Permission::SysBlockedSenderCreate => "sysBlockedSenderCreate",
             Permission::SysBlockedSenderDestroy => "sysBlockedSenderDestroy",
             Permission::SysBlockedSenderQuery => "sysBlockedSenderQuery",
+            Permission::SysBookingGet => "sysBookingGet",
+            Permission::SysBookingCreate => "sysBookingCreate",
+            Permission::SysBookingUpdate => "sysBookingUpdate",
+            Permission::SysBookingDestroy => "sysBookingDestroy",
+            Permission::SysBookingQuery => "sysBookingQuery",
+            Permission::SysBookingPageGet => "sysBookingPageGet",
+            Permission::SysBookingPageCreate => "sysBookingPageCreate",
+            Permission::SysBookingPageUpdate => "sysBookingPageUpdate",
+            Permission::SysBookingPageDestroy => "sysBookingPageDestroy",
+            Permission::SysBookingPageQuery => "sysBookingPageQuery",
+            Permission::SysBookingProfileGet => "sysBookingProfileGet",
+            Permission::SysBookingProfileUpdate => "sysBookingProfileUpdate",
+            Permission::SysBookingSlotGet => "sysBookingSlotGet",
+            Permission::SysBookingSlotQuery => "sysBookingSlotQuery",
             Permission::SysBootstrapGet => "sysBootstrapGet",
             Permission::SysBootstrapUpdate => "sysBootstrapUpdate",
+            Permission::SysBrandingGet => "sysBrandingGet",
+            Permission::SysBrandingUpdate => "sysBrandingUpdate",
             Permission::SysCacheGet => "sysCacheGet",
             Permission::SysCacheUpdate => "sysCacheUpdate",
             Permission::SysCalendarGet => "sysCalendarGet",
@@ -11476,6 +13322,20 @@ impl EnumImpl for Permission {
             Permission::SysMemoryLookupKeyValueUpdate => "sysMemoryLookupKeyValueUpdate",
             Permission::SysMemoryLookupKeyValueDestroy => "sysMemoryLookupKeyValueDestroy",
             Permission::SysMemoryLookupKeyValueQuery => "sysMemoryLookupKeyValueQuery",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Permission::SysMessagingGatewayGet => "sysMessagingGatewayGet",
+            #[cfg(feature = "enterprise")]
+            Permission::SysMessagingGatewayCreate => "sysMessagingGatewayCreate",
+            #[cfg(feature = "enterprise")]
+            Permission::SysMessagingGatewayUpdate => "sysMessagingGatewayUpdate",
+            #[cfg(feature = "enterprise")]
+            Permission::SysMessagingGatewayDestroy => "sysMessagingGatewayDestroy",
+            #[cfg(feature = "enterprise")]
+            Permission::SysMessagingGatewayQuery => "sysMessagingGatewayQuery",
+            // SPDX-SnippetEnd
             Permission::SysMetadataGet => "sysMetadataGet",
             Permission::SysMetadataUpdate => "sysMetadataUpdate",
             // SPDX-SnippetBegin
@@ -11586,11 +13446,26 @@ impl EnumImpl for Permission {
             Permission::SysPasskeyUpdate => "sysPasskeyUpdate",
             Permission::SysPasskeyDestroy => "sysPasskeyDestroy",
             Permission::SysPasskeyQuery => "sysPasskeyQuery",
+            Permission::SysPollGet => "sysPollGet",
+            Permission::SysPollCreate => "sysPollCreate",
+            Permission::SysPollUpdate => "sysPollUpdate",
+            Permission::SysPollDestroy => "sysPollDestroy",
+            Permission::SysPollQuery => "sysPollQuery",
+            Permission::SysPollResponseGet => "sysPollResponseGet",
+            Permission::SysPollResponseCreate => "sysPollResponseCreate",
+            Permission::SysPollResponseUpdate => "sysPollResponseUpdate",
+            Permission::SysPollResponseDestroy => "sysPollResponseDestroy",
+            Permission::SysPollResponseQuery => "sysPollResponseQuery",
             Permission::SysPublicKeyGet => "sysPublicKeyGet",
             Permission::SysPublicKeyCreate => "sysPublicKeyCreate",
             Permission::SysPublicKeyUpdate => "sysPublicKeyUpdate",
             Permission::SysPublicKeyDestroy => "sysPublicKeyDestroy",
             Permission::SysPublicKeyQuery => "sysPublicKeyQuery",
+            Permission::SysPublicOptOutGet => "sysPublicOptOutGet",
+            Permission::SysPublicOptOutCreate => "sysPublicOptOutCreate",
+            Permission::SysPublicOptOutUpdate => "sysPublicOptOutUpdate",
+            Permission::SysPublicOptOutDestroy => "sysPublicOptOutDestroy",
+            Permission::SysPublicOptOutQuery => "sysPublicOptOutQuery",
             Permission::SysQueuedMessageGet => "sysQueuedMessageGet",
             Permission::SysQueuedMessageUpdate => "sysQueuedMessageUpdate",
             Permission::SysQueuedMessageDestroy => "sysQueuedMessageDestroy",
@@ -11719,6 +13594,9 @@ impl EnumImpl for Permission {
             Permission::TaskTlsReportWindow => "taskTlsReportWindow",
             Permission::TaskExternalPublicKeyMaintenance => "taskExternalPublicKeyMaintenance",
             Permission::TaskBlobRecode => "taskBlobRecode",
+            Permission::TaskBookingMessage => "taskBookingMessage",
+            Permission::TaskBookingTimeout => "taskBookingTimeout",
+            Permission::TaskPollMessage => "taskPollMessage",
             Permission::SysTaskGet => "sysTaskGet",
             Permission::SysTaskCreate => "sysTaskCreate",
             Permission::SysTaskUpdate => "sysTaskUpdate",
@@ -11770,6 +13648,11 @@ impl EnumImpl for Permission {
             #[cfg(feature = "enterprise")]
             Permission::SysTracingStoreUpdate => "sysTracingStoreUpdate",
             // SPDX-SnippetEnd
+            Permission::SysVideoProviderGet => "sysVideoProviderGet",
+            Permission::SysVideoProviderCreate => "sysVideoProviderCreate",
+            Permission::SysVideoProviderUpdate => "sysVideoProviderUpdate",
+            Permission::SysVideoProviderDestroy => "sysVideoProviderDestroy",
+            Permission::SysVideoProviderQuery => "sysVideoProviderQuery",
             Permission::SysWebDavGet => "sysWebDavGet",
             Permission::SysWebDavUpdate => "sysWebDavUpdate",
             Permission::SysWebHookGet => "sysWebHookGet",
@@ -11803,6 +13686,10 @@ impl EnumImpl for Permission {
             9 => Some(Permission::CalendarAlarmsSend),
             10 => Some(Permission::CalendarSchedulingSend),
             11 => Some(Permission::CalendarSchedulingReceive),
+            691 => Some(Permission::CalendarBookingPublish),
+            692 => Some(Permission::CalendarBookingManageTemplates),
+            693 => Some(Permission::CalendarPollPublicLink),
+            694 => Some(Permission::CalendarPollInvite),
             12 => Some(Permission::JmapPushSubscriptionGet),
             13 => Some(Permission::JmapPushSubscriptionCreate),
             14 => Some(Permission::JmapPushSubscriptionUpdate),
@@ -12126,8 +14013,24 @@ impl EnumImpl for Permission {
             668 => Some(Permission::SysBlockedSenderCreate),
             669 => Some(Permission::SysBlockedSenderDestroy),
             670 => Some(Permission::SysBlockedSenderQuery),
+            695 => Some(Permission::SysBookingGet),
+            696 => Some(Permission::SysBookingCreate),
+            697 => Some(Permission::SysBookingUpdate),
+            698 => Some(Permission::SysBookingDestroy),
+            699 => Some(Permission::SysBookingQuery),
+            700 => Some(Permission::SysBookingPageGet),
+            701 => Some(Permission::SysBookingPageCreate),
+            702 => Some(Permission::SysBookingPageUpdate),
+            703 => Some(Permission::SysBookingPageDestroy),
+            704 => Some(Permission::SysBookingPageQuery),
+            705 => Some(Permission::SysBookingProfileGet),
+            706 => Some(Permission::SysBookingProfileUpdate),
+            730 => Some(Permission::SysBookingSlotGet),
+            731 => Some(Permission::SysBookingSlotQuery),
             298 => Some(Permission::SysBootstrapGet),
             299 => Some(Permission::SysBootstrapUpdate),
+            684 => Some(Permission::SysBrandingGet),
+            685 => Some(Permission::SysBrandingUpdate),
             300 => Some(Permission::SysCacheGet),
             301 => Some(Permission::SysCacheUpdate),
             302 => Some(Permission::SysCalendarGet),
@@ -12262,6 +14165,20 @@ impl EnumImpl for Permission {
             409 => Some(Permission::SysMemoryLookupKeyValueUpdate),
             410 => Some(Permission::SysMemoryLookupKeyValueDestroy),
             411 => Some(Permission::SysMemoryLookupKeyValueQuery),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            686 => Some(Permission::SysMessagingGatewayGet),
+            #[cfg(feature = "enterprise")]
+            687 => Some(Permission::SysMessagingGatewayCreate),
+            #[cfg(feature = "enterprise")]
+            688 => Some(Permission::SysMessagingGatewayUpdate),
+            #[cfg(feature = "enterprise")]
+            689 => Some(Permission::SysMessagingGatewayDestroy),
+            #[cfg(feature = "enterprise")]
+            690 => Some(Permission::SysMessagingGatewayQuery),
+            // SPDX-SnippetEnd
             412 => Some(Permission::SysMetadataGet),
             413 => Some(Permission::SysMetadataUpdate),
             // SPDX-SnippetBegin
@@ -12372,11 +14289,26 @@ impl EnumImpl for Permission {
             664 => Some(Permission::SysPasskeyUpdate),
             665 => Some(Permission::SysPasskeyDestroy),
             666 => Some(Permission::SysPasskeyQuery),
+            707 => Some(Permission::SysPollGet),
+            708 => Some(Permission::SysPollCreate),
+            709 => Some(Permission::SysPollUpdate),
+            710 => Some(Permission::SysPollDestroy),
+            711 => Some(Permission::SysPollQuery),
+            712 => Some(Permission::SysPollResponseGet),
+            713 => Some(Permission::SysPollResponseCreate),
+            714 => Some(Permission::SysPollResponseUpdate),
+            715 => Some(Permission::SysPollResponseDestroy),
+            716 => Some(Permission::SysPollResponseQuery),
             505 => Some(Permission::SysPublicKeyGet),
             506 => Some(Permission::SysPublicKeyCreate),
             507 => Some(Permission::SysPublicKeyUpdate),
             508 => Some(Permission::SysPublicKeyDestroy),
             509 => Some(Permission::SysPublicKeyQuery),
+            717 => Some(Permission::SysPublicOptOutGet),
+            718 => Some(Permission::SysPublicOptOutCreate),
+            719 => Some(Permission::SysPublicOptOutUpdate),
+            720 => Some(Permission::SysPublicOptOutDestroy),
+            721 => Some(Permission::SysPublicOptOutQuery),
             510 => Some(Permission::SysQueuedMessageGet),
             511 => Some(Permission::SysQueuedMessageUpdate),
             512 => Some(Permission::SysQueuedMessageDestroy),
@@ -12505,6 +14437,9 @@ impl EnumImpl for Permission {
             605 => Some(Permission::TaskTlsReportWindow),
             655 => Some(Permission::TaskExternalPublicKeyMaintenance),
             661 => Some(Permission::TaskBlobRecode),
+            722 => Some(Permission::TaskBookingMessage),
+            723 => Some(Permission::TaskBookingTimeout),
+            724 => Some(Permission::TaskPollMessage),
             606 => Some(Permission::SysTaskGet),
             607 => Some(Permission::SysTaskCreate),
             608 => Some(Permission::SysTaskUpdate),
@@ -12556,6 +14491,11 @@ impl EnumImpl for Permission {
             #[cfg(feature = "enterprise")]
             635 => Some(Permission::SysTracingStoreUpdate),
             // SPDX-SnippetEnd
+            725 => Some(Permission::SysVideoProviderGet),
+            726 => Some(Permission::SysVideoProviderCreate),
+            727 => Some(Permission::SysVideoProviderUpdate),
+            728 => Some(Permission::SysVideoProviderDestroy),
+            729 => Some(Permission::SysVideoProviderQuery),
             636 => Some(Permission::SysWebDavGet),
             637 => Some(Permission::SysWebDavUpdate),
             638 => Some(Permission::SysWebHookGet),
@@ -12567,7 +14507,7 @@ impl EnumImpl for Permission {
         }
     }
 
-    const COUNT: usize = 684;
+    const COUNT: usize = 732;
 }
 
 impl Permission {
@@ -13349,6 +15289,63 @@ impl Permission {
         Permission::SysSafeSenderCreate,
         Permission::SysSafeSenderDestroy,
         Permission::SysSafeSenderQuery,
+        Permission::SysBrandingGet,
+        Permission::SysBrandingUpdate,
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        Permission::SysMessagingGatewayGet,
+        #[cfg(feature = "enterprise")]
+        Permission::SysMessagingGatewayCreate,
+        #[cfg(feature = "enterprise")]
+        Permission::SysMessagingGatewayUpdate,
+        #[cfg(feature = "enterprise")]
+        Permission::SysMessagingGatewayDestroy,
+        #[cfg(feature = "enterprise")]
+        Permission::SysMessagingGatewayQuery,
+        // SPDX-SnippetEnd
+        Permission::CalendarBookingPublish,
+        Permission::CalendarBookingManageTemplates,
+        Permission::CalendarPollPublicLink,
+        Permission::CalendarPollInvite,
+        Permission::SysBookingGet,
+        Permission::SysBookingCreate,
+        Permission::SysBookingUpdate,
+        Permission::SysBookingDestroy,
+        Permission::SysBookingQuery,
+        Permission::SysBookingPageGet,
+        Permission::SysBookingPageCreate,
+        Permission::SysBookingPageUpdate,
+        Permission::SysBookingPageDestroy,
+        Permission::SysBookingPageQuery,
+        Permission::SysBookingProfileGet,
+        Permission::SysBookingProfileUpdate,
+        Permission::SysPollGet,
+        Permission::SysPollCreate,
+        Permission::SysPollUpdate,
+        Permission::SysPollDestroy,
+        Permission::SysPollQuery,
+        Permission::SysPollResponseGet,
+        Permission::SysPollResponseCreate,
+        Permission::SysPollResponseUpdate,
+        Permission::SysPollResponseDestroy,
+        Permission::SysPollResponseQuery,
+        Permission::SysPublicOptOutGet,
+        Permission::SysPublicOptOutCreate,
+        Permission::SysPublicOptOutUpdate,
+        Permission::SysPublicOptOutDestroy,
+        Permission::SysPublicOptOutQuery,
+        Permission::TaskBookingMessage,
+        Permission::TaskBookingTimeout,
+        Permission::TaskPollMessage,
+        Permission::SysVideoProviderGet,
+        Permission::SysVideoProviderCreate,
+        Permission::SysVideoProviderUpdate,
+        Permission::SysVideoProviderDestroy,
+        Permission::SysVideoProviderQuery,
+        Permission::SysBookingSlotGet,
+        Permission::SysBookingSlotQuery,
     ];
 }
 
@@ -13472,6 +15469,754 @@ impl serde::Serialize for PolicyEnforcement {
 }
 
 impl<'de> serde::Deserialize<'de> for PolicyEnforcement {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollActivityAction {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollActivityAction,
+            b"created" => PollActivityAction::Created,
+            b"optionAdded" => PollActivityAction::OptionAdded,
+            b"optionChanged" => PollActivityAction::OptionChanged,
+            b"optionRemoved" => PollActivityAction::OptionRemoved,
+            b"settingsChanged" => PollActivityAction::SettingsChanged,
+            b"invited" => PollActivityAction::Invited,
+            b"reminded" => PollActivityAction::Reminded,
+            b"responseDeleted" => PollActivityAction::ResponseDeleted,
+            b"closed" => PollActivityAction::Closed,
+            b"reopened" => PollActivityAction::Reopened,
+            b"finalized" => PollActivityAction::Finalized,
+            b"cancelled" => PollActivityAction::Cancelled,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollActivityAction::Created => "created",
+            PollActivityAction::OptionAdded => "optionAdded",
+            PollActivityAction::OptionChanged => "optionChanged",
+            PollActivityAction::OptionRemoved => "optionRemoved",
+            PollActivityAction::SettingsChanged => "settingsChanged",
+            PollActivityAction::Invited => "invited",
+            PollActivityAction::Reminded => "reminded",
+            PollActivityAction::ResponseDeleted => "responseDeleted",
+            PollActivityAction::Closed => "closed",
+            PollActivityAction::Reopened => "reopened",
+            PollActivityAction::Finalized => "finalized",
+            PollActivityAction::Cancelled => "cancelled",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollActivityAction::Created),
+            1 => Some(PollActivityAction::OptionAdded),
+            2 => Some(PollActivityAction::OptionChanged),
+            3 => Some(PollActivityAction::OptionRemoved),
+            4 => Some(PollActivityAction::SettingsChanged),
+            5 => Some(PollActivityAction::Invited),
+            6 => Some(PollActivityAction::Reminded),
+            7 => Some(PollActivityAction::ResponseDeleted),
+            8 => Some(PollActivityAction::Closed),
+            9 => Some(PollActivityAction::Reopened),
+            10 => Some(PollActivityAction::Finalized),
+            11 => Some(PollActivityAction::Cancelled),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 12;
+}
+
+impl serde::Serialize for PollActivityAction {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollActivityAction {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollAnswer {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollAnswer,
+            b"no" => PollAnswer::No,
+            b"ifNeedBe" => PollAnswer::IfNeedBe,
+            b"yes" => PollAnswer::Yes,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollAnswer::No => "no",
+            PollAnswer::IfNeedBe => "ifNeedBe",
+            PollAnswer::Yes => "yes",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollAnswer::No),
+            1 => Some(PollAnswer::IfNeedBe),
+            2 => Some(PollAnswer::Yes),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for PollAnswer {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollAnswer {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollAutoFinalize {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollAutoFinalize,
+            b"off" => PollAutoFinalize::Off,
+            b"allResponded" => PollAutoFinalize::AllResponded,
+            b"atDeadline" => PollAutoFinalize::AtDeadline,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollAutoFinalize::Off => "off",
+            PollAutoFinalize::AllResponded => "allResponded",
+            PollAutoFinalize::AtDeadline => "atDeadline",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollAutoFinalize::Off),
+            1 => Some(PollAutoFinalize::AllResponded),
+            2 => Some(PollAutoFinalize::AtDeadline),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for PollAutoFinalize {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollAutoFinalize {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollCloseReason {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollCloseReason,
+            b"manual" => PollCloseReason::Manual,
+            b"deadline" => PollCloseReason::Deadline,
+            b"past" => PollCloseReason::Past,
+            b"consensus" => PollCloseReason::Consensus,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollCloseReason::Manual => "manual",
+            PollCloseReason::Deadline => "deadline",
+            PollCloseReason::Past => "past",
+            PollCloseReason::Consensus => "consensus",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollCloseReason::Manual),
+            1 => Some(PollCloseReason::Deadline),
+            2 => Some(PollCloseReason::Past),
+            3 => Some(PollCloseReason::Consensus),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 4;
+}
+
+impl serde::Serialize for PollCloseReason {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollCloseReason {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollEditPolicy {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollEditPolicy,
+            b"own" => PollEditPolicy::Own,
+            b"none" => PollEditPolicy::None,
+            b"any" => PollEditPolicy::Any,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollEditPolicy::Own => "own",
+            PollEditPolicy::None => "none",
+            PollEditPolicy::Any => "any",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollEditPolicy::Own),
+            1 => Some(PollEditPolicy::None),
+            2 => Some(PollEditPolicy::Any),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for PollEditPolicy {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollEditPolicy {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollEmailMode {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollEmailMode,
+            b"required" => PollEmailMode::Required,
+            b"optional" => PollEmailMode::Optional,
+            b"off" => PollEmailMode::Off,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollEmailMode::Required => "required",
+            PollEmailMode::Optional => "optional",
+            PollEmailMode::Off => "off",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollEmailMode::Required),
+            1 => Some(PollEmailMode::Optional),
+            2 => Some(PollEmailMode::Off),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for PollEmailMode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollEmailMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollKindType {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollKindType,
+            b"Times" => PollKindType::Times,
+            b"Grid" => PollKindType::Grid,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollKindType::Times => "Times",
+            PollKindType::Grid => "Grid",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollKindType::Times),
+            1 => Some(PollKindType::Grid),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+impl serde::Serialize for PollKindType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollKindType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollNotifyMode {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollNotifyMode,
+            b"each" => PollNotifyMode::Each,
+            b"digest" => PollNotifyMode::Digest,
+            b"off" => PollNotifyMode::Off,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollNotifyMode::Each => "each",
+            PollNotifyMode::Digest => "digest",
+            PollNotifyMode::Off => "off",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollNotifyMode::Each),
+            1 => Some(PollNotifyMode::Digest),
+            2 => Some(PollNotifyMode::Off),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for PollNotifyMode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollNotifyMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollOptionTimeType {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollOptionTimeType,
+            b"Slot" => PollOptionTimeType::Slot,
+            b"AllDay" => PollOptionTimeType::AllDay,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollOptionTimeType::Slot => "Slot",
+            PollOptionTimeType::AllDay => "AllDay",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollOptionTimeType::Slot),
+            1 => Some(PollOptionTimeType::AllDay),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+impl serde::Serialize for PollOptionTimeType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollOptionTimeType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollParticipation {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollParticipation,
+            b"openLink" => PollParticipation::OpenLink,
+            b"invitedOnly" => PollParticipation::InvitedOnly,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollParticipation::OpenLink => "openLink",
+            PollParticipation::InvitedOnly => "invitedOnly",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollParticipation::OpenLink),
+            1 => Some(PollParticipation::InvitedOnly),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+impl serde::Serialize for PollParticipation {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollParticipation {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollResponseSource {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollResponseSource,
+            b"invited" => PollResponseSource::Invited,
+            b"openLink" => PollResponseSource::OpenLink,
+            b"organizer" => PollResponseSource::Organizer,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollResponseSource::Invited => "invited",
+            PollResponseSource::OpenLink => "openLink",
+            PollResponseSource::Organizer => "organizer",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollResponseSource::Invited),
+            1 => Some(PollResponseSource::OpenLink),
+            2 => Some(PollResponseSource::Organizer),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for PollResponseSource {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollResponseSource {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollResponseStatus {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollResponseStatus,
+            b"invited" => PollResponseStatus::Invited,
+            b"opened" => PollResponseStatus::Opened,
+            b"responded" => PollResponseStatus::Responded,
+            b"declined" => PollResponseStatus::Declined,
+            b"pending" => PollResponseStatus::Pending,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollResponseStatus::Invited => "invited",
+            PollResponseStatus::Opened => "opened",
+            PollResponseStatus::Responded => "responded",
+            PollResponseStatus::Declined => "declined",
+            PollResponseStatus::Pending => "pending",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollResponseStatus::Invited),
+            1 => Some(PollResponseStatus::Opened),
+            2 => Some(PollResponseStatus::Responded),
+            3 => Some(PollResponseStatus::Declined),
+            4 => Some(PollResponseStatus::Pending),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 5;
+}
+
+impl serde::Serialize for PollResponseStatus {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollResponseStatus {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PollStatus {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PollStatus,
+            b"open" => PollStatus::Open,
+            b"closed" => PollStatus::Closed,
+            b"scheduled" => PollStatus::Scheduled,
+            b"cancelled" => PollStatus::Cancelled,
+            b"archived" => PollStatus::Archived,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PollStatus::Open => "open",
+            PollStatus::Closed => "closed",
+            PollStatus::Scheduled => "scheduled",
+            PollStatus::Cancelled => "cancelled",
+            PollStatus::Archived => "archived",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PollStatus::Open),
+            1 => Some(PollStatus::Closed),
+            2 => Some(PollStatus::Scheduled),
+            3 => Some(PollStatus::Cancelled),
+            4 => Some(PollStatus::Archived),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 5;
+}
+
+impl serde::Serialize for PollStatus {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PollStatus {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -13765,6 +16510,79 @@ impl serde::Serialize for PublicKeyWarning {
 }
 
 impl<'de> serde::Deserialize<'de> for PublicKeyWarning {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for PublicLinkKind {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            PublicLinkKind,
+            b"privacy" => PublicLinkKind::Privacy,
+            b"imprint" => PublicLinkKind::Imprint,
+            b"terms" => PublicLinkKind::Terms,
+            b"accessibility" => PublicLinkKind::Accessibility,
+            b"cookies" => PublicLinkKind::Cookies,
+            b"support" => PublicLinkKind::Support,
+            b"contact" => PublicLinkKind::Contact,
+            b"abuse" => PublicLinkKind::Abuse,
+            b"other" => PublicLinkKind::Other,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            PublicLinkKind::Privacy => "privacy",
+            PublicLinkKind::Imprint => "imprint",
+            PublicLinkKind::Terms => "terms",
+            PublicLinkKind::Accessibility => "accessibility",
+            PublicLinkKind::Cookies => "cookies",
+            PublicLinkKind::Support => "support",
+            PublicLinkKind::Contact => "contact",
+            PublicLinkKind::Abuse => "abuse",
+            PublicLinkKind::Other => "other",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(PublicLinkKind::Privacy),
+            1 => Some(PublicLinkKind::Imprint),
+            2 => Some(PublicLinkKind::Terms),
+            3 => Some(PublicLinkKind::Accessibility),
+            4 => Some(PublicLinkKind::Cookies),
+            5 => Some(PublicLinkKind::Support),
+            6 => Some(PublicLinkKind::Contact),
+            7 => Some(PublicLinkKind::Abuse),
+            8 => Some(PublicLinkKind::Other),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 9;
+}
+
+impl serde::Serialize for PublicLinkKind {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PublicLinkKind {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -16402,6 +19220,8 @@ impl EnumImpl for StorageQuota {
             b"maxPublicKeys" => StorageQuota::MaxPublicKeys,
             b"maxDiskQuota" => StorageQuota::MaxDiskQuota,
             b"maxPasskeys" => StorageQuota::MaxPasskeys,
+            b"maxBookingPages" => StorageQuota::MaxBookingPages,
+            b"maxPolls" => StorageQuota::MaxPolls,
         }
         .copied()
     }
@@ -16428,6 +19248,8 @@ impl EnumImpl for StorageQuota {
             StorageQuota::MaxPublicKeys => "maxPublicKeys",
             StorageQuota::MaxDiskQuota => "maxDiskQuota",
             StorageQuota::MaxPasskeys => "maxPasskeys",
+            StorageQuota::MaxBookingPages => "maxBookingPages",
+            StorageQuota::MaxPolls => "maxPolls",
         }
     }
 
@@ -16457,11 +19279,13 @@ impl EnumImpl for StorageQuota {
             17 => Some(StorageQuota::MaxPublicKeys),
             18 => Some(StorageQuota::MaxDiskQuota),
             19 => Some(StorageQuota::MaxPasskeys),
+            20 => Some(StorageQuota::MaxBookingPages),
+            21 => Some(StorageQuota::MaxPolls),
             _ => None,
         }
     }
 
-    const COUNT: usize = 20;
+    const COUNT: usize = 22;
 }
 
 impl serde::Serialize for StorageQuota {
@@ -16755,6 +19579,131 @@ impl serde::Serialize for TaskBlobRecodeEncryptionType {
 }
 
 impl<'de> serde::Deserialize<'de> for TaskBlobRecodeEncryptionType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for TaskBookingTimeoutKind {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            TaskBookingTimeoutKind,
+            b"verification" => TaskBookingTimeoutKind::Verification,
+            b"approval" => TaskBookingTimeoutKind::Approval,
+            b"reschedule" => TaskBookingTimeoutKind::Reschedule,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            TaskBookingTimeoutKind::Verification => "verification",
+            TaskBookingTimeoutKind::Approval => "approval",
+            TaskBookingTimeoutKind::Reschedule => "reschedule",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(TaskBookingTimeoutKind::Verification),
+            1 => Some(TaskBookingTimeoutKind::Approval),
+            2 => Some(TaskBookingTimeoutKind::Reschedule),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for TaskBookingTimeoutKind {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TaskBookingTimeoutKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for TaskPollAction {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            TaskPollAction,
+            b"reminder" => TaskPollAction::Reminder,
+            b"digest" => TaskPollAction::Digest,
+            b"deadline" => TaskPollAction::Deadline,
+            b"autoClose" => TaskPollAction::AutoClose,
+            b"archive" => TaskPollAction::Archive,
+            b"pendingVoteExpiry" => TaskPollAction::PendingVoteExpiry,
+            b"removeHolds" => TaskPollAction::RemoveHolds,
+            b"voteNotice" => TaskPollAction::VoteNotice,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            TaskPollAction::Reminder => "reminder",
+            TaskPollAction::Digest => "digest",
+            TaskPollAction::Deadline => "deadline",
+            TaskPollAction::AutoClose => "autoClose",
+            TaskPollAction::Archive => "archive",
+            TaskPollAction::PendingVoteExpiry => "pendingVoteExpiry",
+            TaskPollAction::RemoveHolds => "removeHolds",
+            TaskPollAction::VoteNotice => "voteNotice",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(TaskPollAction::Reminder),
+            1 => Some(TaskPollAction::Digest),
+            2 => Some(TaskPollAction::Deadline),
+            3 => Some(TaskPollAction::AutoClose),
+            4 => Some(TaskPollAction::Archive),
+            5 => Some(TaskPollAction::PendingVoteExpiry),
+            6 => Some(TaskPollAction::RemoveHolds),
+            7 => Some(TaskPollAction::VoteNotice),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 8;
+}
+
+impl serde::Serialize for TaskPollAction {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TaskPollAction {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -17171,6 +20120,9 @@ impl EnumImpl for TaskType {
             b"TlsReportWindow" => TaskType::TlsReportWindow,
             b"ExternalPublicKeyMaintenance" => TaskType::ExternalPublicKeyMaintenance,
             b"BlobRecode" => TaskType::BlobRecode,
+            b"BookingMessage" => TaskType::BookingMessage,
+            b"BookingTimeout" => TaskType::BookingTimeout,
+            b"PollMessage" => TaskType::PollMessage,
         }
         .copied()
     }
@@ -17199,6 +20151,9 @@ impl EnumImpl for TaskType {
             b"TlsReportWindow" => TaskType::TlsReportWindow,
             b"ExternalPublicKeyMaintenance" => TaskType::ExternalPublicKeyMaintenance,
             b"BlobRecode" => TaskType::BlobRecode,
+            b"BookingMessage" => TaskType::BookingMessage,
+            b"BookingTimeout" => TaskType::BookingTimeout,
+            b"PollMessage" => TaskType::PollMessage,
         }
         .copied()
     }
@@ -17235,6 +20190,9 @@ impl EnumImpl for TaskType {
             TaskType::TlsReportWindow => "TlsReportWindow",
             TaskType::ExternalPublicKeyMaintenance => "ExternalPublicKeyMaintenance",
             TaskType::BlobRecode => "BlobRecode",
+            TaskType::BookingMessage => "BookingMessage",
+            TaskType::BookingTimeout => "BookingTimeout",
+            TaskType::PollMessage => "PollMessage",
         }
     }
 
@@ -17274,11 +20232,14 @@ impl EnumImpl for TaskType {
             17 => Some(TaskType::TlsReportWindow),
             18 => Some(TaskType::ExternalPublicKeyMaintenance),
             19 => Some(TaskType::BlobRecode),
+            20 => Some(TaskType::BookingMessage),
+            21 => Some(TaskType::BookingTimeout),
+            22 => Some(TaskType::PollMessage),
             _ => None,
         }
     }
 
-    const COUNT: usize = 20;
+    const COUNT: usize = 23;
 }
 
 impl TaskType {
@@ -17313,6 +20274,9 @@ impl TaskType {
         TaskType::TlsReportWindow,
         TaskType::ExternalPublicKeyMaintenance,
         TaskType::BlobRecode,
+        TaskType::BookingMessage,
+        TaskType::BookingTimeout,
+        TaskType::PollMessage,
     ];
 }
 
@@ -17355,6 +20319,7 @@ impl EnumImpl for TenantStorageQuota {
             b"maxDirectories" => TenantStorageQuota::MaxDirectories,
             b"maxAcmeProviders" => TenantStorageQuota::MaxAcmeProviders,
             b"maxDiskQuota" => TenantStorageQuota::MaxDiskQuota,
+            b"maxVideoProviders" => TenantStorageQuota::MaxVideoProviders,
         }
         .copied()
     }
@@ -17372,6 +20337,7 @@ impl EnumImpl for TenantStorageQuota {
             TenantStorageQuota::MaxDirectories => "maxDirectories",
             TenantStorageQuota::MaxAcmeProviders => "maxAcmeProviders",
             TenantStorageQuota::MaxDiskQuota => "maxDiskQuota",
+            TenantStorageQuota::MaxVideoProviders => "maxVideoProviders",
         }
     }
 
@@ -17392,11 +20358,12 @@ impl EnumImpl for TenantStorageQuota {
             8 => Some(TenantStorageQuota::MaxDirectories),
             9 => Some(TenantStorageQuota::MaxAcmeProviders),
             10 => Some(TenantStorageQuota::MaxDiskQuota),
+            11 => Some(TenantStorageQuota::MaxVideoProviders),
             _ => None,
         }
     }
 
-    const COUNT: usize = 11;
+    const COUNT: usize = 12;
 }
 
 #[cfg(feature = "enterprise")]
@@ -20058,6 +23025,65 @@ impl<'de> serde::Deserialize<'de> for TsigAlgorithm {
     }
 }
 
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+impl EnumImpl for TwilioWhatsAppType {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            TwilioWhatsAppType,
+            b"Disabled" => TwilioWhatsAppType::Disabled,
+            b"Enabled" => TwilioWhatsAppType::Enabled,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            TwilioWhatsAppType::Disabled => "Disabled",
+            TwilioWhatsAppType::Enabled => "Enabled",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(TwilioWhatsAppType::Disabled),
+            1 => Some(TwilioWhatsAppType::Enabled),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+#[cfg(feature = "enterprise")]
+impl serde::Serialize for TwilioWhatsAppType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl<'de> serde::Deserialize<'de> for TwilioWhatsAppType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+// SPDX-SnippetEnd
 impl EnumImpl for UserRolesType {
     fn parse(value: &str) -> Option<Self> {
         hashify::map! {
@@ -20156,6 +23182,397 @@ impl serde::Serialize for VCardVersion {
 }
 
 impl<'de> serde::Deserialize<'de> for VCardVersion {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for VideoChecksumAlgorithm {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            VideoChecksumAlgorithm,
+            b"sha1" => VideoChecksumAlgorithm::Sha1,
+            b"sha256" => VideoChecksumAlgorithm::Sha256,
+            b"sha384" => VideoChecksumAlgorithm::Sha384,
+            b"sha512" => VideoChecksumAlgorithm::Sha512,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            VideoChecksumAlgorithm::Sha1 => "sha1",
+            VideoChecksumAlgorithm::Sha256 => "sha256",
+            VideoChecksumAlgorithm::Sha384 => "sha384",
+            VideoChecksumAlgorithm::Sha512 => "sha512",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(VideoChecksumAlgorithm::Sha1),
+            1 => Some(VideoChecksumAlgorithm::Sha256),
+            2 => Some(VideoChecksumAlgorithm::Sha384),
+            3 => Some(VideoChecksumAlgorithm::Sha512),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 4;
+}
+
+impl serde::Serialize for VideoChecksumAlgorithm {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for VideoChecksumAlgorithm {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for VideoGaleneKeyType {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            VideoGaleneKeyType,
+            b"Hs256" => VideoGaleneKeyType::Hs256,
+            b"Es256" => VideoGaleneKeyType::Es256,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            VideoGaleneKeyType::Hs256 => "Hs256",
+            VideoGaleneKeyType::Es256 => "Es256",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(VideoGaleneKeyType::Hs256),
+            1 => Some(VideoGaleneKeyType::Es256),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+impl serde::Serialize for VideoGaleneKeyType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for VideoGaleneKeyType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for VideoGuestPolicy {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            VideoGuestPolicy,
+            b"alwaysAccept" => VideoGuestPolicy::AlwaysAccept,
+            b"askModerator" => VideoGuestPolicy::AskModerator,
+            b"alwaysDeny" => VideoGuestPolicy::AlwaysDeny,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            VideoGuestPolicy::AlwaysAccept => "alwaysAccept",
+            VideoGuestPolicy::AskModerator => "askModerator",
+            VideoGuestPolicy::AlwaysDeny => "alwaysDeny",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(VideoGuestPolicy::AlwaysAccept),
+            1 => Some(VideoGuestPolicy::AskModerator),
+            2 => Some(VideoGuestPolicy::AlwaysDeny),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for VideoGuestPolicy {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for VideoGuestPolicy {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for VideoJitsiAuthType {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            VideoJitsiAuthType,
+            b"None" => VideoJitsiAuthType::None,
+            b"Token" => VideoJitsiAuthType::Token,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            VideoJitsiAuthType::None => "None",
+            VideoJitsiAuthType::Token => "Token",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(VideoJitsiAuthType::None),
+            1 => Some(VideoJitsiAuthType::Token),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+impl serde::Serialize for VideoJitsiAuthType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for VideoJitsiAuthType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for VideoMiroTalkPresenterType {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            VideoMiroTalkPresenterType,
+            b"FirstToJoin" => VideoMiroTalkPresenterType::FirstToJoin,
+            b"HostUser" => VideoMiroTalkPresenterType::HostUser,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            VideoMiroTalkPresenterType::FirstToJoin => "FirstToJoin",
+            VideoMiroTalkPresenterType::HostUser => "HostUser",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(VideoMiroTalkPresenterType::FirstToJoin),
+            1 => Some(VideoMiroTalkPresenterType::HostUser),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+impl serde::Serialize for VideoMiroTalkPresenterType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for VideoMiroTalkPresenterType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for VideoProviderType {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            VideoProviderType,
+            b"Jitsi" => VideoProviderType::Jitsi,
+            b"Galene" => VideoProviderType::Galene,
+            b"Zoom" => VideoProviderType::Zoom,
+            b"BigBlueButton" => VideoProviderType::BigBlueButton,
+            b"OpenVidu" => VideoProviderType::OpenVidu,
+            b"MiroTalk" => VideoProviderType::MiroTalk,
+            b"UrlTemplate" => VideoProviderType::UrlTemplate,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            VideoProviderType::Jitsi => "Jitsi",
+            VideoProviderType::Galene => "Galene",
+            VideoProviderType::Zoom => "Zoom",
+            VideoProviderType::BigBlueButton => "BigBlueButton",
+            VideoProviderType::OpenVidu => "OpenVidu",
+            VideoProviderType::MiroTalk => "MiroTalk",
+            VideoProviderType::UrlTemplate => "UrlTemplate",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(VideoProviderType::Jitsi),
+            1 => Some(VideoProviderType::Galene),
+            2 => Some(VideoProviderType::Zoom),
+            3 => Some(VideoProviderType::BigBlueButton),
+            4 => Some(VideoProviderType::OpenVidu),
+            5 => Some(VideoProviderType::MiroTalk),
+            6 => Some(VideoProviderType::UrlTemplate),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 7;
+}
+
+impl serde::Serialize for VideoProviderType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for VideoProviderType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for VideoZoomGuestEntry {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            VideoZoomGuestEntry,
+            b"afterHost" => VideoZoomGuestEntry::AfterHost,
+            b"beforeHost" => VideoZoomGuestEntry::BeforeHost,
+            b"waitingRoom" => VideoZoomGuestEntry::WaitingRoom,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            VideoZoomGuestEntry::AfterHost => "afterHost",
+            VideoZoomGuestEntry::BeforeHost => "beforeHost",
+            VideoZoomGuestEntry::WaitingRoom => "waitingRoom",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(VideoZoomGuestEntry::AfterHost),
+            1 => Some(VideoZoomGuestEntry::BeforeHost),
+            2 => Some(VideoZoomGuestEntry::WaitingRoom),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for VideoZoomGuestEntry {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for VideoZoomGuestEntry {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,

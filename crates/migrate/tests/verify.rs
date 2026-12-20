@@ -14,8 +14,8 @@ use fake::{
 };
 use migrate::{
     orchestrator::{
-        GlobalCheck, Orchestrator, RetryPolicy, RunKind, RunOptions, Tuning, VerifyOptions,
-        VerifyScope, VerifySummary, verify,
+        GlobalCheck, Orchestrator, RetryPolicy, RunKind, RunOptions, Tuning, VerifiedBlobStore,
+        VerifyOptions, VerifyScope, VerifySummary, verify,
     },
     shutdown::Shutdown,
 };
@@ -48,6 +48,9 @@ fn options() -> RunOptions {
 
 fn seed(source: &FakeSource) {
     source.put_blob(BlobHash([200; 32]), b"keep;stop;");
+    for byte in 0..5 {
+        source.put_blob(BlobHash([byte; 32]), b"message body");
+    }
     source.put_registry("Domain", 3, serde_json::json!({"name": "example.org"}));
     source.put_registry("Account", 1, serde_json::json!({"name": "bob"}));
     for account_id in 1..=2 {
@@ -107,6 +110,7 @@ async fn check_min(
         scope,
         min_sample,
         CategorySet::defaults(),
+        None,
     )
     .await
 }
@@ -118,6 +122,7 @@ async fn check_categories(
     scope: VerifyScope,
     min_sample: usize,
     categories: CategorySet,
+    blob_store: Option<VerifiedBlobStore>,
 ) -> (VerifySummary, Vec<ReportRow>) {
     let state = Arc::new(SqliteState::open(dir).expect("open state"));
     let summary = verify(
@@ -133,6 +138,7 @@ async fn check_categories(
             tuning: options().tuning,
             retry: options().retry,
             progress_interval: None,
+            blob_store,
         },
         Shutdown::default(),
     )
@@ -581,6 +587,7 @@ async fn check_globals(
             tuning: options().tuning,
             retry: options().retry,
             progress_interval: None,
+            blob_store: None,
         },
         Shutdown::default(),
     )
@@ -736,6 +743,7 @@ async fn tasks_are_compared_with_the_converted_source() {
         VerifyScope::Full,
         0,
         categories,
+        None,
     )
     .await;
     assert_eq!(summary.status, RunStatus::Failed);
@@ -868,4 +876,133 @@ async fn unreadable_registry_entries_are_warnings() {
     let (summary, rows) = check(&source, &target, dir.path(), VerifyScope::Full).await;
     assert_eq!(summary.status, RunStatus::Ok, "{:#?}", messages(&rows));
     assert_eq!(summary.mismatches, 0);
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LostVariant {
+    Recorded,
+    SourceChanged,
+    OlderRow,
+    Unrecorded,
+}
+
+// A lost blob names the blob store and the account, and blames something outside the migration only when the state records a copy of the object's current blob and no row about the object
+#[tokio::test]
+async fn lost_blobs_name_the_store_and_the_recorded_copy() {
+    const COPIED: &str = "although an earlier run copied this object: something outside the migration removed or changed the blob since";
+    let lost = BlobHash([2; 32]);
+    for (mode, store) in [
+        (Some(VerifiedBlobStore::Shared), "the shared blob store"),
+        (Some(VerifiedBlobStore::V1), "the v1 blob store"),
+        (Some(VerifiedBlobStore::V016), "the v0.16 blob store"),
+        (None, "the blob store"),
+    ] {
+        for (scope, problem) in [
+            (
+                VerifyScope::Full,
+                "is missing from it or does not match its hash",
+            ),
+            (VerifyScope::Sample { percent: 100 }, "is missing from it"),
+        ] {
+            for variant in [
+                LostVariant::Recorded,
+                LostVariant::SourceChanged,
+                LostVariant::OlderRow,
+                LostVariant::Unrecorded,
+            ] {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let unrecorded = tempfile::tempdir().expect("tempdir");
+                let source = FakeSource::new();
+                let target = FakeTarget::new();
+                seed(&source);
+                migrate(&source, &target, dir.path()).await;
+                source.world.lock().expect("lock").blobs.remove(&lost);
+                {
+                    let mut world = target.world.lock().expect("lock");
+                    world.blob_data.remove(&lost);
+                    world.lost_blobs.insert(lost);
+                }
+                match variant {
+                    LostVariant::SourceChanged => {
+                        source.put_blob(BlobHash([9; 32]), b"changed body");
+                        for account_id in 1..=2 {
+                            let Rec::Email(mut record) = email(2, 0, 3, &["$seen"]) else {
+                                unreachable!("email record");
+                            };
+                            record.blob_hash = BlobHash([9; 32]);
+                            source.put(account_id, Rec::Email(record));
+                        }
+                    }
+                    LostVariant::OlderRow => {
+                        let state = SqliteState::open(dir.path()).expect("state");
+                        state
+                            .add_reports(
+                                (1..=2)
+                                    .map(|account_id| ReportRow {
+                                        id: None,
+                                        run_id: 0,
+                                        severity: Severity::Info,
+                                        category: "changed".into(),
+                                        account_id: Some(account_id),
+                                        object: Some("email".into()),
+                                        object_id: Some(2),
+                                        message: "an older note".into(),
+                                        explains: None,
+                                    })
+                                    .collect(),
+                            )
+                            .await
+                            .expect("report");
+                    }
+                    LostVariant::Recorded | LostVariant::Unrecorded => {}
+                }
+                let expected = |account_id: u32| {
+                    format!(
+                        "blob {lost} of this object of account {account_id} was looked up in {store} and {problem}"
+                    )
+                };
+                let (state, copied) = match variant {
+                    LostVariant::Recorded => (dir.path(), true),
+                    LostVariant::Unrecorded => (unrecorded.path(), false),
+                    LostVariant::SourceChanged | LostVariant::OlderRow => (dir.path(), false),
+                };
+                let (summary, rows) = check_categories(
+                    &source,
+                    &target,
+                    state,
+                    scope,
+                    0,
+                    CategorySet::defaults(),
+                    mode,
+                )
+                .await;
+                let lost_rows: Vec<&ReportRow> = rows
+                    .iter()
+                    .filter(|row| row.message.contains("was looked up in"))
+                    .collect();
+                assert_eq!(
+                    lost_rows.len(),
+                    2,
+                    "{mode:?} {scope:?} {variant:?}: {:?}",
+                    messages(&rows)
+                );
+                for row in lost_rows {
+                    let account_id = row.account_id.expect("account");
+                    assert!(
+                        row.message.starts_with(&expected(account_id)),
+                        "{}",
+                        row.message
+                    );
+                    assert_eq!(
+                        row.message.contains(COPIED),
+                        copied,
+                        "{variant:?}: {}",
+                        row.message
+                    );
+                    assert_eq!(row.object_id, Some(2));
+                }
+                assert_eq!(summary.status, RunStatus::Failed);
+            }
+        }
+    }
 }

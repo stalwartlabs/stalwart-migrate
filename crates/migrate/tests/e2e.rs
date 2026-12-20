@@ -9,6 +9,7 @@ use std::{
     process::Command,
 };
 
+use common_v1::manager::migrate::CONFIG_VERSION;
 #[cfg(feature = "enterprise")]
 use mapping::JmapId;
 use model::{
@@ -22,18 +23,18 @@ use source_v1::{
     testkit::{
         Corruption, QueuedCheck, account_exists, check_credentials, corrupt,
         logged_calendar_rename, logged_identity_copy, open, put_singleton, queued_message_state,
-        remove_registry_object,
+        remove_registry_object, set_config_version,
     },
 };
 use source_v016::{
     SourceConfig, V016Source,
     testkit::{
-        ACCOUNT, DOMAIN_ID, EXTRA, OTP_URL, PASSWORD, PUBLIC_KEY_ID, QUEUE_QUOTA, QueueBlob,
-        create_empty_rocksdb, delete_account_registry, put_dmarc_report, put_queued_message,
-        put_spam_classifier, queue_blob_hash, remove_identity, remove_queued_message,
-        remove_registry_object as remove_v016_registry_object, rename_identity, seed_credentials,
-        seed_encryption_at_rest, seed_every_registry_type, seed_registry_object,
-        seed_with_extra_headers,
+        ACCOUNT, BLOB, DOMAIN_ID, EXTRA, OTP_URL, PASSWORD, PUBLIC_KEY_ID, QUEUE_QUOTA, QueueBlob,
+        create_empty_rocksdb, cut_message_blob, delete_account_registry, put_dmarc_report,
+        put_queued_message, put_spam_classifier, queue_blob_hash, remove_identity,
+        remove_queued_message, remove_registry_object as remove_v016_registry_object,
+        rename_identity, seed_credentials, seed_encryption_at_rest, seed_every_registry_type,
+        seed_registry_object, seed_with_extra_headers,
     },
 };
 use state::{MetaKey, StateStore};
@@ -433,6 +434,64 @@ async fn dropped_extra_headers_are_explained() {
     );
 }
 
+// A message whose stored copy was cut short is migrated with a warning that explains its size, and only that: any other difference still fails. The final run stops for it until it is accepted.
+#[tokio::test(flavor = "multi_thread")]
+async fn damaged_messages_stop_the_final_run_until_accepted() {
+    let scenario = Scenario::seeded(false).await;
+    cut_message_blob(&scenario.path("src"), BLOB.len() - 6).await;
+    let (code, output) = scenario.cli(&["prepare", "--non-interactive"], false);
+    assert_eq!(code, EXIT_OK, "prepare: {output}");
+    let last = [
+        "run",
+        "--exclude",
+        "sieve",
+        "--final",
+        "--yes",
+        "--verify-full",
+    ];
+    let accepted = [last.as_slice(), &["--allow-errors"]].concat();
+    for (args, expected, severity, outlook) in [
+        (&last[..3], EXIT_OK, "warning", "the final run stops"),
+        (&last, EXIT_FAILURE, "error", "the final run stops here"),
+        (
+            &accepted,
+            EXIT_OK,
+            "warning",
+            "accepted with --allow-errors",
+        ),
+    ] {
+        let (code, output) = scenario.cli(args, true);
+        assert_eq!(code, expected, "{args:?}: {output}");
+        let rows = scenario.run_rows(severity);
+        assert!(
+            rows.iter()
+                .any(|message| message.contains("does not match its key")
+                    && message.contains(outlook)),
+            "{rows:#?}"
+        );
+        assert_eq!(scenario.final_done(), args.len() == accepted.len());
+    }
+    let verified = scenario.verify();
+    let rows = describe(&verified.rows);
+    assert_eq!(verified.code, EXIT_OK, "{rows:#?}");
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("email") && row.ends_with("differs in the target: size")),
+        "{rows:#?}"
+    );
+    let store = open(&scenario.path("dst")).await;
+    corrupt(&store, ACCOUNT, Corruption::EmailKeyword).await;
+    drop(store);
+    let verified = scenario.verify();
+    assert_eq!(
+        verified.code,
+        EXIT_FAILURE,
+        "{:#?}",
+        describe(&verified.rows)
+    );
+    assert!(verified.unexplained > 0);
+}
+
 fn listing(dir: &std::path::Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = std::fs::read_dir(dir)
         .expect("read dir")
@@ -697,6 +756,167 @@ async fn oauth_clients_get_the_chosen_scopes() {
     );
 }
 
+// `prepare` stays incomplete until disabled domains have an answer, which then decides every later run, including for a domain disabled after the first copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn disabled_domains_follow_the_stored_answer() {
+    const FIRST: u64 = 14;
+    const LATER: u64 = 15;
+    for (action, enabled) in [("enable", true), ("keep", false)] {
+        let scenario = Scenario::seeded(false).await;
+        let seed = async |id: u64, name: &str| {
+            seed_registry_object(
+                &scenario.path("src"),
+                "Domain",
+                id,
+                &serde_json::json!({"name": name, "isEnabled": false}),
+            )
+            .await;
+        };
+        seed(FIRST, "first.example").await;
+        let (code, output) = scenario.cli(&["prepare", "--non-interactive"], false);
+        assert_eq!(code, EXIT_FAILURE, "prepare without an answer: {output}");
+        assert!(
+            output.contains("disabled_domains: not answered"),
+            "{output}"
+        );
+        let (code, output) = scenario.cli(&["run", "--yes"], true);
+        assert_ne!(code, EXIT_OK, "run without an answer: {output}");
+        let stored = format!(
+            "{}[global.disabled_domains]\naction = \"{action}\"\n",
+            answers()
+        );
+        std::fs::write(scenario.path("state/answers.toml"), stored).expect("answers");
+        let (code, output) = scenario.cli(&["prepare", "--non-interactive"], false);
+        assert_eq!(code, EXIT_OK, "prepare: {output}");
+        let (code, output) = scenario.cli(&["run", "--yes"], true);
+        assert_eq!(code, EXIT_OK, "run: {output}");
+        seed(LATER, "later.example").await;
+        let final_run = ["run", "--final", "--yes", "--final-observation", "0"];
+        let (code, output) = scenario.cli(&final_run, true);
+        assert_eq!(code, EXIT_OK, "final run: {output}");
+        let domains = V1Source::from_store(open(&scenario.path("dst")).await)
+            .registry_page("x:Domain", None, 10)
+            .await
+            .expect("domains")
+            .records;
+        for id in [FIRST, LATER] {
+            let domain = domains
+                .iter()
+                .find(|record| record.key.id == RegistryId::Id(id))
+                .expect("domain");
+            assert_eq!(domain.json["enable"], Value::Bool(enabled), "{domain:?}");
+        }
+    }
+}
+
+// The first domain disabled after `prepare` raises an unanswered question, so the final run stops and names it.
+#[tokio::test(flavor = "multi_thread")]
+async fn first_disabled_domain_after_prepare_stops_the_final_run() {
+    let scenario = Scenario::migrated().await;
+    seed_registry_object(
+        &scenario.path("src"),
+        "Domain",
+        14,
+        &serde_json::json!({"name": "late.example", "isEnabled": false}),
+    )
+    .await;
+    let final_run = ["run", "--final", "--yes", "--final-observation", "0"];
+    let (code, output) = scenario.cli(&final_run, true);
+    assert_ne!(code, EXIT_OK, "{output}");
+    assert!(output.contains("disabled_domains"), "{output}");
+    assert!(!scenario.final_done());
+    let answered = format!(
+        "{}[global.disabled_domains]\naction = \"keep\"\n",
+        answers()
+    );
+    std::fs::write(scenario.path("state/answers.toml"), answered).expect("answers");
+    let (code, output) = scenario.cli(&final_run, true);
+    assert_eq!(code, EXIT_OK, "final run: {output}");
+}
+
+// A server logo cleared in v0.16 between runs is cleared in v1, and a logo set or cleared in v1 survives a rollback with the forward state.
+#[cfg(feature = "enterprise")]
+#[tokio::test(flavor = "multi_thread")]
+async fn server_logo_changes_reach_the_other_version() {
+    const SINGLETON: u64 = 20080258862541;
+    const OLD: &str = "https://old.example/logo.png";
+    const NEW: &str = "https://new.example/logo.png";
+    let final_run = ["run", "--final", "--yes", "--final-observation", "0"];
+    let logo_of = |records: Vec<model::RegistryRecord>, property: &str| {
+        records
+            .first()
+            .and_then(|record| record.json[property].as_str().map(str::to_string))
+    };
+    for (before, after) in [(Some(OLD), Some(NEW)), (Some(OLD), None), (None, Some(NEW))] {
+        let scenario = Scenario::seeded(false).await;
+        let enterprise = async |logo: Option<&str>| {
+            seed_registry_object(
+                &scenario.path("src"),
+                "Enterprise",
+                SINGLETON,
+                &serde_json::json!({"logoUrl": logo}),
+            )
+            .await;
+        };
+        let v1_logo = async || {
+            logo_of(
+                V1Source::from_store(open(&scenario.path("dst")).await)
+                    .registry_page("x:Branding", None, 10)
+                    .await
+                    .expect("branding")
+                    .records,
+                "logo",
+            )
+        };
+        enterprise(before.or(Some(OLD))).await;
+        let (code, output) = scenario.cli(&["prepare", "--non-interactive"], false);
+        assert_eq!(code, EXIT_OK, "prepare: {output}");
+        let (code, output) = scenario.cli(&["run", "--yes"], true);
+        assert_eq!(code, EXIT_OK, "run: {output}");
+        assert_eq!(v1_logo().await.as_deref(), before.or(Some(OLD)));
+        enterprise(before).await;
+        let (code, output) = scenario.cli(&final_run, true);
+        assert_eq!(code, EXIT_OK, "final run: {output}");
+        assert_eq!(v1_logo().await.as_deref(), before);
+        put_singleton(
+            &open(&scenario.path("dst")).await,
+            "Branding",
+            &serde_json::json!({"logo": after}),
+        )
+        .await;
+        let v1 = scenario.path("v1.json");
+        let back = scenario.path("back.json");
+        for (file, path) in [(&v1, "dst"), (&back, "back")] {
+            std::fs::write(
+                file,
+                serde_json::json!({"@type": "RocksDb", "path": scenario.path(path)}).to_string(),
+            )
+            .expect("config");
+        }
+        let output = Command::new(BINARY)
+            .args(["rollback", "--yes", "--final-observation", "0"])
+            .arg("--source")
+            .arg(&v1)
+            .arg("--target")
+            .arg(&back)
+            .arg("--state")
+            .arg(scenario.path("rollback-state"))
+            .arg("--forward-state")
+            .arg(scenario.path("state"))
+            .output()
+            .expect("run stalwart-migrate");
+        assert!(output.status.success(), "{output:?}");
+        let restored = V016Source::open(SourceConfig::from_file(&back).expect("config"))
+            .await
+            .expect("open rolled back store")
+            .registry_page("Enterprise", None, 10)
+            .await
+            .expect("enterprise")
+            .records;
+        assert_eq!(logo_of(restored, "logoUrl").as_deref(), after);
+    }
+}
+
 // Default roles seeded by v0.16.0 (System Administrator without scimAccess, User without jmapFileNodeCopy) are stored in v1 with the v1.0.2 defaults, and a custom sign-in role gets the OAuth consent permissions, with the new permissions declined.
 #[tokio::test(flavor = "multi_thread")]
 async fn default_roles_are_stored_with_the_v1_defaults() {
@@ -936,6 +1156,293 @@ async fn state_inside_a_file_system_blob_store_is_refused() {
     }
     assert_eq!(listing(&scenario.path("v016-blobs")), before);
     assert!(!scenario.path("v1-blobs").exists());
+}
+
+// The copy answer shares the blob store unless the target path map moves all of it, and never writes into the source store.
+#[tokio::test(flavor = "multi_thread")]
+async fn blobs_are_not_copied_into_the_source_blob_store() {
+    let shard =
+        |name: &str| serde_json::json!({"@type": "FileSystem", "path": format!("/srv/{name}")});
+    let mut cases = vec![
+        (
+            shard("one"),
+            vec![],
+            None,
+            "v1 uses the same blob store",
+            false,
+            "copy",
+        ),
+        (shard("one"), vec!["one"], None, "", true, "copy"),
+        (
+            shard("one"),
+            vec!["one"],
+            Some(EXIT_USAGE),
+            "would not find the blobs",
+            false,
+            "reuse",
+        ),
+        (shard("one"), vec![], None, "", false, "reuse"),
+    ];
+    if cfg!(feature = "enterprise") {
+        cases.push((
+            serde_json::json!({"@type": "Sharded", "stores": {"0": shard("one"), "1": shard("two")}}),
+            vec!["one"],
+            Some(EXIT_USAGE),
+            "moves every shard of the blob store",
+            false,
+            "copy",
+        ));
+    }
+    for (config, moved, code, refusal, created, answer) in cases {
+        let scenario = Scenario::seeded(false).await;
+        seed_registry_object(&scenario.path("src"), "BlobStore", SINGLETON_ID, &config).await;
+        std::fs::write(
+            scenario.path("state/answers.toml"),
+            answers().replace("mode = \"reuse\"", &format!("mode = \"{answer}\"")),
+        )
+        .expect("answers");
+        let mut args = vec!["run".to_string()];
+        for name in ["one", "two"] {
+            let source = scenario.path(&format!("v016-{name}"));
+            std::fs::create_dir_all(&source).expect("blobs");
+            let target = if moved.contains(&name) {
+                scenario.path(&format!("v1-{name}"))
+            } else {
+                source.clone()
+            };
+            args.extend([
+                "--path-map".to_string(),
+                format!("/srv/{name}={}", source.display()),
+                "--target-path-map".to_string(),
+                format!("/srv/{name}={}", target.display()),
+            ]);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (prepared, text) = scenario.cli(
+            &[
+                "prepare",
+                "--non-interactive",
+                args[1],
+                args[2],
+                args[5],
+                args[6],
+            ],
+            false,
+        );
+        assert_eq!(prepared, EXIT_OK, "{text}");
+        let (exit, text) = scenario.cli(&args, true);
+        if let Some(code) = code {
+            assert_eq!(exit, code, "{text}");
+        }
+        assert!(text.contains(refusal), "{text}");
+        assert_eq!(
+            text.contains("v1 uses the same blob store"),
+            refusal.starts_with("v1 uses"),
+            "{text}"
+        );
+        assert_eq!(scenario.path("v1-one").exists(), created, "{text}");
+        if code == Some(EXIT_USAGE) {
+            assert!(!scenario.path("dst").exists(), "{text}");
+        }
+    }
+}
+
+// The blob store question is asked only when the path map moves the blobs, and a plan without it shares them.
+#[tokio::test(flavor = "multi_thread")]
+async fn blob_store_question_needs_another_directory() {
+    let scenario = Scenario::seeded(false).await;
+    let blobs = scenario.path("v016-blobs");
+    let moved = scenario.path("v1-blobs");
+    std::fs::create_dir_all(&blobs).expect("blobs");
+    seed_registry_object(
+        &scenario.path("src"),
+        "BlobStore",
+        SINGLETON_ID,
+        &serde_json::json!({"@type": "FileSystem", "path": "/srv/blobs"}),
+    )
+    .await;
+    let unanswered = answers().replace("[global.blob_store]\nmode = \"reuse\"\n", "");
+    assert!(!unanswered.contains("blob_store"));
+    std::fs::write(scenario.path("state/answers.toml"), unanswered).expect("answers");
+    let path_map = format!("/srv/blobs={}", blobs.display());
+    let shared = format!("/srv/blobs={}", blobs.display());
+    let other = format!("/srv/blobs={}", moved.display());
+    let cli = |args: &[&str], map: &str, target| {
+        let mut args = args.to_vec();
+        args.extend(["--path-map", &path_map, "--target-path-map", map]);
+        scenario.cli(&args, target)
+    };
+    let (code, text) = cli(&["prepare", "--non-interactive"], &shared, false);
+    assert_eq!(code, EXIT_OK, "{text}");
+    let plan = || std::fs::read_to_string(scenario.path("state/answers.toml")).expect("plan");
+    assert!(!plan().contains("blob_store"), "{}", plan());
+    let (code, text) = cli(&["run"], &other, true);
+    assert_eq!(code, EXIT_USAGE, "{text}");
+    assert!(text.contains("repeat prepare with the same"), "{text}");
+    let (code, text) = cli(&["prepare", "--non-interactive"], &other, false);
+    assert_eq!(code, EXIT_FAILURE, "{text}");
+    assert!(text.contains("blob_store: not answered"), "{text}");
+    let (code, text) = cli(&["prepare", "--non-interactive"], &shared, false);
+    assert_eq!(code, EXIT_OK, "{text}");
+    let (code, text) = cli(&["run"], &shared, true);
+    assert_ne!(code, EXIT_USAGE, "{text}");
+    assert!(text.contains(r#""blob_mode":"Shared""#), "{text}");
+    assert!(!moved.exists());
+}
+
+// A v1 store that still holds the built-in roles of v0.15 cannot be rolled back, with or without its forward state.
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_of_a_server_from_v015_is_refused() {
+    let scenario = Scenario::seeded(false).await;
+    seed_registry_object(
+        &scenario.path("src"),
+        "Role",
+        u64::from(*source_v015::V015_ROLE_IDS.start()),
+        &serde_json::json!({"description": "User", "enabledPermissions": {"authenticate": true}}),
+    )
+    .await;
+    let (code, text) = scenario.cli(&["prepare", "--non-interactive"], false);
+    assert_eq!(code, EXIT_OK, "{text}");
+    let (code, text) = scenario.cli(&["run"], true);
+    assert_eq!(code, EXIT_OK, "{text}");
+    let config = |name: &str, path: &str| {
+        let file = scenario.path(name);
+        let definition = serde_json::json!({"@type": "RocksDb", "path": scenario.path(path)});
+        std::fs::write(&file, definition.to_string()).expect("store definition");
+        file
+    };
+    let output = Command::new(BINARY)
+        .args(["rollback", "--yes", "--source"])
+        .arg(config("v1.json", "dst"))
+        .arg("--target")
+        .arg(config("back.json", "back"))
+        .arg("--state")
+        .arg(scenario.path("rollback-state"))
+        .output()
+        .expect("run stalwart-migrate");
+    let text = [&output.stdout[..], &output.stderr[..]].concat();
+    let text = String::from_utf8_lossy(&text);
+    assert_eq!(output.status.code(), Some(EXIT_USAGE), "{text}");
+    assert!(text.contains("was migrated from v0.15"), "{text}");
+    assert!(!scenario.path("back").exists());
+}
+
+// The role copies a tenant gets in v1 are not taken for the built-in roles of v0.15, so the server can be rolled back with and without its forward state.
+#[cfg(feature = "enterprise")]
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_of_a_server_with_tenant_role_copies_is_allowed() {
+    let scenario = Scenario::seeded(false).await;
+    for (object, id, json) in [
+        ("Tenant", 1, serde_json::json!({"name": "example"})),
+        (
+            "Role",
+            10,
+            serde_json::json!({"description": "Shared", "enabledPermissions": {"authenticate": true}}),
+        ),
+        (
+            "Role",
+            11,
+            serde_json::json!({
+                "description": "Own",
+                "memberTenantId": "b",
+                "roleIds": {types::id::Id::new(10).to_string(): true},
+                "enabledPermissions": {"imapAuthenticate": true},
+            }),
+        ),
+    ] {
+        seed_registry_object(&scenario.path("src"), object, id, &json).await;
+    }
+    let (code, text) = scenario.cli(&["prepare", "--non-interactive"], false);
+    assert_eq!(code, EXIT_OK, "{text}");
+    let final_run = ["run", "--final", "--yes", "--final-observation", "0"];
+    let (code, text) = scenario.cli(&final_run, true);
+    assert_eq!(code, EXIT_OK, "{text}");
+    let roles = V1Source::from_store(open(&scenario.path("dst")).await)
+        .registry_page("x:Role", None, 10)
+        .await
+        .expect("roles")
+        .records;
+    let copied = roles
+        .iter()
+        .any(|record| record.json["memberTenantId"] == "b" && record.json["description"] != "Own");
+    assert!(copied, "{roles:?}");
+    let config = |name: &str, path: &str| {
+        let file = scenario.path(name);
+        let definition = serde_json::json!({"@type": "RocksDb", "path": scenario.path(path)});
+        std::fs::write(&file, definition.to_string()).expect("store definition");
+        file
+    };
+    for (name, forward) in [("with", true), ("without", false)] {
+        let mut command = Command::new(BINARY);
+        command
+            .args(["rollback", "--yes", "--final-observation", "0"])
+            .arg("--keep-v1-spam-model")
+            .arg("--source")
+            .arg(config("v1.json", "dst"))
+            .arg("--target")
+            .arg(config(&format!("{name}.json"), name))
+            .arg("--state")
+            .arg(scenario.path(&format!("rollback-{name}")));
+        if forward {
+            command.arg("--forward-state").arg(scenario.path("state"));
+        }
+        let output = command.output().expect("run stalwart-migrate");
+        let text = [&output.stdout[..], &output.stderr[..]].concat();
+        let text = String::from_utf8_lossy(&text);
+        assert_eq!(
+            output.status.code(),
+            Some(EXIT_OK),
+            "{name} forward state: {text}"
+        );
+        assert!(!text.contains("was migrated from v0.15"), "{text}");
+    }
+}
+
+// The community edition cannot store archived items, so those of listed and of deleted accounts are reported as dropped.
+#[cfg(not(feature = "enterprise"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn archived_items_are_reported_as_dropped_for_the_community_edition() {
+    let scenario = Scenario::seeded(false).await;
+    for (id, account) in [(10, ACCOUNT), (11, 4_000)] {
+        seed_registry_object(
+            &scenario.path("src"),
+            "ArchivedItem",
+            id,
+            &serde_json::json!({
+                "@type": "Email",
+                "accountId": types::id::Id::from(account).to_string(),
+                "subject": "archived",
+                "archivedAt": "2026-10-22T08:23:21Z",
+                "archivedUntil": "2026-11-21T08:23:21Z",
+                "receivedAt": "2026-10-01T00:00:00Z",
+                "size": 10,
+                "status": "archived",
+            }),
+        )
+        .await;
+    }
+    let (code, text) = scenario.cli(&["prepare", "--non-interactive"], false);
+    let report =
+        std::fs::read_to_string(scenario.path("state/prepare-report.txt")).expect("report");
+    assert_eq!(code, EXIT_OK, "{text}\n{report}");
+    for key in ["x:ArchivedItem/k: dropped", "x:ArchivedItem/l: dropped"] {
+        assert!(report.contains(key), "{key} is missing:\n{report}");
+    }
+    let (code, text) = scenario.cli(&["run"], true);
+    assert_eq!(code, EXIT_OK, "{text}");
+    let conn = Connection::open_with_flags(
+        scenario.path("state/state.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("state");
+    let dropped: i64 = conn
+        .query_row(
+            "SELECT COUNT(DISTINCT object_id) FROM report WHERE object = 'ArchivedItem'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("rows");
+    assert_eq!(dropped, 2, "{text}");
 }
 
 // A rollback --state inside the v1 file system blob store is refused before it is created.
@@ -1813,6 +2320,20 @@ async fn rollback_round_trip_keeps_v1_changes() {
     );
     assert_eq!(code, EXIT_USAGE, "rollback from the v0.16 store: {output}");
     assert!(output.contains("overlaps"), "{output}");
+    for (version, needle) in [
+        (None, "before v1.3"),
+        (Some(u32::MAX), "newer Stalwart version"),
+    ] {
+        set_config_version(&open(&scenario.path("dst")).await, version).await;
+        let (code, output) = rollback_to(
+            &config("unused.json", scenario.path("unused")),
+            "refused-source-state",
+            &[],
+        );
+        assert_eq!(code, EXIT_USAGE, "configuration {version:?}: {output}");
+        assert!(output.contains(needle), "{output}");
+    }
+    set_config_version(&open(&scenario.path("dst")).await, Some(CONFIG_VERSION)).await;
     assert_eq!(listing(&scenario.path("src")), before);
     let output = Command::new(BINARY)
         .arg("rollback")

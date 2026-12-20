@@ -184,6 +184,7 @@ impl<'s, 'r> Walker<'s, 'r> {
                 }
             }
         }
+        crate::transform::convert_disabled_domain(self, fields_name, map);
         if crate::transform::report_strings(self, fields_name, map) == Flow::Remove {
             return Flow::Remove;
         }
@@ -218,6 +219,9 @@ impl<'s, 'r> Walker<'s, 'r> {
                 Some(PropertyRule::Rename { to, convert }) => {
                     let flow = self.convert_then_walk(*convert, &prop.ty, &mut value);
                     (flow, Some((to.to_string(), value)))
+                }
+                Some(PropertyRule::Drop | PropertyRule::Move { .. }) if value.is_null() => {
+                    (Flow::Keep, None)
                 }
                 Some(PropertyRule::Drop) => {
                     let shown = self.shown_value(&prop.ty, &value);

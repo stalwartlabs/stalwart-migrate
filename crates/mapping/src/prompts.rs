@@ -51,6 +51,8 @@ prompt_ids! {
     OauthClientScopes => "oauth_client_scopes",
     ChangedDefaults => "changed_defaults",
     NetcupApiKey => "netcup_api_key",
+    DisabledDomains => "disabled_domains",
+    DefaultDomain => "default_domain",
 }
 
 impl fmt::Display for PromptId {

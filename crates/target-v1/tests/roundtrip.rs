@@ -168,7 +168,11 @@ async fn attachment_keywords_follow_the_message() {
     let mut record = email_record();
     record.keywords = vec!["$seen".into(), "$HasAttachment".into()];
     target
-        .put_blob(&record.blob_hash, Bytes::from_static(MESSAGE))
+        .put_blob(
+            &record.blob_hash,
+            Bytes::from_static(MESSAGE),
+            model::Seen::Unknown,
+        )
         .await
         .expect("put blob");
     for mode in [WriteMode::Create, WriteMode::Update] {
@@ -301,9 +305,17 @@ async fn target_round_trip() {
         vec![false]
     );
     target
-        .put_blob(&record.blob_hash, Bytes::from_static(MESSAGE))
+        .put_blob(
+            &record.blob_hash,
+            Bytes::from_static(MESSAGE),
+            model::Seen::Unknown,
+        )
         .await
         .expect("put blob");
+    target
+        .commit_blobs(&[record.blob_hash])
+        .await
+        .expect("commit blob");
     assert_eq!(
         target
             .blobs_exist(&[record.blob_hash])
@@ -695,7 +707,11 @@ async fn groupware_round_trip() {
     let file_bytes = b"file contents";
     let file_hash = hash(file_bytes);
     target
-        .put_blob(&file_hash, Bytes::from_static(file_bytes))
+        .put_blob(
+            &file_hash,
+            Bytes::from_static(file_bytes),
+            model::Seen::Unknown,
+        )
         .await
         .expect("file blob");
     let files = RecordBatch::FileNode(vec![
@@ -731,7 +747,7 @@ async fn groupware_round_trip() {
     sieve_blob.extend_from_slice(b"v0.16 compiled tail");
     let sieve_hash = hash(&sieve_blob);
     target
-        .put_blob(&sieve_hash, Bytes::from(sieve_blob))
+        .put_blob(&sieve_hash, Bytes::from(sieve_blob), model::Seen::Unknown)
         .await
         .expect("sieve blob");
     let outcome = target

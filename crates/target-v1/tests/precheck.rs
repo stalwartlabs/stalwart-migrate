@@ -14,8 +14,9 @@ use std::{
 use model::{Edition, Target, TargetProbe};
 use registry::schema::structs::DataStore;
 use serde_json::{Value, json};
+use source_v1::{ConfigState, config_state};
 use store::{
-    Store, Subspace,
+    SerializeInfallible, Store, Subspace,
     write::{AnyKey, BatchBuilder, ValueClass, key::SystemKind},
 };
 use target_v1::{TargetConfig, V1Target};
@@ -180,6 +181,50 @@ async fn sqlite_read_only_open_is_read_only() {
         target.probe().await.expect("probe"),
         TargetProbe::Initialized { .. }
     ));
+}
+
+// prepare stamps the configuration version; a store without it (an earlier tool or v1 version) or with a newer one is refused.
+#[cfg(feature = "rocks")]
+#[tokio::test(flavor = "multi_thread")]
+async fn configuration_version_is_stamped_and_checked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("data");
+    let definition = json!({"@type": "RocksDb", "path": data.to_string_lossy()});
+    prepared_target(dir.path(), definition.clone()).await;
+    for (version, needle) in [
+        (None, "stalwart-migrate 1.1.0 or earlier"),
+        (Some(u32::MAX), "newer Stalwart version"),
+    ] {
+        {
+            let store = Store::build(
+                serde_json::from_value::<DataStore>(definition.clone()).expect("definition"),
+            )
+            .await
+            .expect("store");
+            if version.is_none() {
+                assert_eq!(
+                    config_state(&store).await.expect("state"),
+                    ConfigState::Current
+                );
+            }
+            let class = ValueClass::Any(store::write::AnyClass {
+                subspace: Subspace::System,
+                key: vec![SystemKind::ConfigVersion as u8],
+            });
+            let mut batch = BatchBuilder::new();
+            match version {
+                Some(version) => batch.set(class, version.serialize()),
+                None => batch.clear(class),
+            };
+            store.write_batch(&mut batch).await.expect("write");
+        }
+        let refused = match open(dir.path(), definition.clone()).await {
+            Ok(target) => target.probe().await.map(drop),
+            Err(err) => Err(err),
+        };
+        let err = refused.expect_err("refused").to_string();
+        assert!(err.contains(needle), "{err}");
+    }
 }
 
 // A target directory holding only lost+found (a volume root) is a new empty store.

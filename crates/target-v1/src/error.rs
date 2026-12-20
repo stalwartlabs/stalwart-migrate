@@ -18,6 +18,7 @@ pub(crate) fn trc_error(err: trc::Error) -> model::Error {
             StoreEvent::DataCorruption
             | StoreEvent::DeserializeError
             | StoreEvent::DecompressError
+            | StoreEvent::DecryptError
             | StoreEvent::NotFound,
         )
         | EventType::Registry(RegistryEvent::DeserializationError) => {

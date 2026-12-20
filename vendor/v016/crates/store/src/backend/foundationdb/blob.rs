@@ -14,6 +14,9 @@ use std::ops::Range;
 use trc::AddContext;
 use types::blob_hash::BLOB_HASH_LEN;
 
+const N_CHUNKS: usize = (1 << 5) - 1;
+pub(crate) const MAX_TRANSACTION_BLOB: usize = N_CHUNKS * MAX_VALUE_SIZE;
+
 impl FdbStore {
     pub(crate) async fn get_blob(
         &self,
@@ -98,7 +101,6 @@ impl FdbStore {
     }
 
     pub(crate) async fn put_blob(&self, key: &[u8], data: &[u8]) -> trc::Result<()> {
-        const N_CHUNKS: usize = (1 << 5) - 1;
         let last_chunk = std::cmp::max(
             (data.len() / MAX_VALUE_SIZE)
                 + if !data.len().is_multiple_of(MAX_VALUE_SIZE) {
@@ -132,25 +134,47 @@ impl FdbStore {
         Ok(())
     }
 
+    pub(crate) async fn replace_blob(&self, key: &[u8], data: &[u8]) -> trc::Result<()> {
+        if data.len() > MAX_TRANSACTION_BLOB {
+            self.delete_blob(key).await?;
+            return self.put_blob(key, data).await;
+        }
+        let trx = self.db.create_trx().map_err(into_error)?;
+        let (begin, end) = blob_chunk_range(key);
+        trx.clear_range(&begin, &end);
+        for (chunk_pos, chunk_bytes) in data.chunks(MAX_VALUE_SIZE).enumerate() {
+            trx.set(
+                &KeySerializer::new(key.len() + 3)
+                    .write(SUBSPACE_BLOBS)
+                    .write(key)
+                    .write(chunk_pos as u16)
+                    .finalize(),
+                chunk_bytes,
+            );
+        }
+        self.commit(trx, false).await.map(|_| ())
+    }
+
     pub(crate) async fn delete_blob(&self, key: &[u8]) -> trc::Result<bool> {
         if key.len() < BLOB_HASH_LEN {
             return Ok(false);
         }
 
         let trx = self.db.create_trx().map_err(into_error)?;
-        trx.clear_range(
-            &KeySerializer::new(key.len() + 3)
-                .write(SUBSPACE_BLOBS)
-                .write(key)
-                .write(0u16)
-                .finalize(),
-            &KeySerializer::new(key.len() + 3)
-                .write(SUBSPACE_BLOBS)
-                .write(key)
-                .write(u16::MAX)
-                .finalize(),
-        );
+        let (begin, end) = blob_chunk_range(key);
+        trx.clear_range(&begin, &end);
 
         self.commit(trx, false).await
     }
+}
+
+fn blob_chunk_range(key: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let chunk_key = |chunk: u16| {
+        KeySerializer::new(key.len() + 3)
+            .write(SUBSPACE_BLOBS)
+            .write(key)
+            .write(chunk)
+            .finalize()
+    };
+    (chunk_key(0), chunk_key(u16::MAX))
 }

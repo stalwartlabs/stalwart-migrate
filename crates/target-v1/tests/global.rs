@@ -326,7 +326,11 @@ async fn global_categories_round_trip() {
     assert_eq!(read, expected);
 
     target
-        .put_blob(&hash(MESSAGE), Bytes::from_static(MESSAGE))
+        .put_blob(
+            &hash(MESSAGE),
+            Bytes::from_static(MESSAGE),
+            model::Seen::Unknown,
+        )
         .await
         .expect("blob");
     let first = queued_message(NOW + 60);
@@ -539,7 +543,7 @@ async fn registry_blob_is_committed() {
     target.start_server().await.expect("server");
     let stored = hash(b"stored");
     target
-        .put_blob(&stored, Bytes::from_static(b"stored"))
+        .put_blob(&stored, Bytes::from_static(b"stored"), model::Seen::Unknown)
         .await
         .expect("put");
     assert_eq!(
@@ -672,7 +676,11 @@ async fn global_delete_removes_owned_rows() {
     target.start_server().await.expect("server");
     let store = target.store().clone();
     target
-        .put_blob(&hash(MESSAGE), Bytes::from_static(MESSAGE))
+        .put_blob(
+            &hash(MESSAGE),
+            Bytes::from_static(MESSAGE),
+            model::Seen::Unknown,
+        )
         .await
         .expect("blob");
     target
@@ -1018,7 +1026,11 @@ async fn duplicate_records_in_one_batch() {
     assert!(task_exists(&store, singleton, TaskType::AccountMaintenance, NOW + 60).await);
 
     target
-        .put_blob(&hash(MESSAGE), Bytes::from_static(MESSAGE))
+        .put_blob(
+            &hash(MESSAGE),
+            Bytes::from_static(MESSAGE),
+            model::Seen::Unknown,
+        )
         .await
         .expect("blob");
     target

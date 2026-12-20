@@ -13,6 +13,7 @@ use tokio::sync::Semaphore;
 use super::{
     RegistryConverter, RunOptions, WRITE_FLOOR_BYTES_PER_SEC,
     blobs::BlobPermits,
+    damaged::{DamagedBlobs, FlaggedDocuments},
     error::RunError,
     rate::RateLimiter,
     retry::{RetryPolicy, retry},
@@ -31,6 +32,9 @@ pub(crate) struct Context<S, T, St, C> {
     pub(crate) run_id: RunId,
     pub(crate) interrupted: Vec<RunId>,
     pub(crate) blob_permits: BlobPermits,
+    pub(crate) damaged: DamagedBlobs,
+    pub(crate) unhealed: DamagedBlobs,
+    pub(crate) flagged: FlaggedDocuments,
     pub(crate) write_slots: Arc<Semaphore>,
     pub(crate) rate: Arc<RateLimiter>,
 }
@@ -46,6 +50,9 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         start: RunStart,
     ) -> Self {
         Context {
+            damaged: DamagedBlobs::default(),
+            unhealed: DamagedBlobs::default(),
+            flagged: FlaggedDocuments::default(),
             blob_permits: BlobPermits::new(options.tuning.blob_concurrency),
             write_slots: Arc::new(Semaphore::new(options.tuning.concurrency.max(1))),
             rate: Arc::new(RateLimiter::new(options.tuning.max_ops_per_sec)),
@@ -105,10 +112,14 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
     pub(crate) async fn report(
         &self,
         account_id: Option<u32>,
-        issues: Vec<Issue>,
+        mut issues: Vec<Issue>,
     ) -> Result<(), RunError> {
         if issues.is_empty() {
             return Ok(());
+        }
+        issues.iter_mut().for_each(|issue| self.judge_issue(issue));
+        if let Some(account_id) = account_id {
+            self.flagged.record(account_id, &issues);
         }
         let rows = issues
             .into_iter()

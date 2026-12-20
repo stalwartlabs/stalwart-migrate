@@ -65,6 +65,7 @@ async fn container_paths_are_rewritten() {
         .put_blob(
             &BlobHash(*blake3::hash(BLOB).as_bytes()),
             Bytes::from_static(BLOB),
+            model::Seen::Unknown,
         )
         .await
         .expect("blob");

@@ -8,6 +8,8 @@ mod account;
 mod blob_check;
 mod blobs;
 mod context;
+mod damaged;
+mod definition;
 mod error;
 mod executor;
 mod finalize;
@@ -36,6 +38,8 @@ use crate::shutdown::Shutdown;
 use context::Context;
 use global::GlobalPhase;
 
+pub use definition::DefinitionHash;
+pub(crate) use definition::other_definition;
 pub use error::RunError;
 pub use registry::{
     ConversionError, Converted, ConvertedRecord, EnumValue, RecordSide, RegistryConverter,
@@ -44,7 +48,8 @@ pub use registry::{
 pub use retry::RetryPolicy;
 pub use stats::StatsSnapshot;
 pub use verify::{
-    GlobalCheck, MIN_SAMPLE_ACCOUNTS, VerifyOptions, VerifyScope, VerifySummary, verify,
+    GlobalCheck, MIN_SAMPLE_ACCOUNTS, VerifiedBlobStore, VerifyOptions, VerifyScope, VerifySummary,
+    verify,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +99,12 @@ pub enum BlobMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpamModelKeys {
+    Own,
+    SharedWithSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorPolicy {
     Refuse,
     Allow,
@@ -117,14 +128,30 @@ pub enum RunDirection {
     Rollback,
 }
 
-impl RunDirection {
-    pub const fn source_server(self) -> &'static str {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceVersion {
+    V015,
+    V016,
+}
+
+impl SourceVersion {
+    pub const fn as_str(self) -> &'static str {
         match self {
-            RunDirection::Migration => "v0.16",
-            RunDirection::Rollback => "v1",
+            SourceVersion::V015 => "v0.15",
+            SourceVersion::V016 => "v0.16",
         }
     }
 
+    pub fn parse(version: &str) -> Option<Self> {
+        hashify::map!(version.as_bytes(), SourceVersion,
+            "v0.15" => SourceVersion::V015,
+            "v0.16" => SourceVersion::V016,
+        )
+        .copied()
+    }
+}
+
+impl RunDirection {
     pub const fn final_command(self) -> &'static str {
         match self {
             RunDirection::Migration => "run --final",
@@ -140,8 +167,8 @@ pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StoreIdentity {
-    pub source_def_hash: Option<String>,
-    pub target_def_hash: Option<String>,
+    pub source_def_hash: Option<DefinitionHash>,
+    pub target_def_hash: Option<DefinitionHash>,
     pub source_store: Option<String>,
 }
 
@@ -149,6 +176,7 @@ pub struct StoreIdentity {
 pub struct RunOptions {
     pub kind: RunKind,
     pub direction: RunDirection,
+    pub source_version: SourceVersion,
     pub edition: Edition,
     pub categories: CategorySet,
     pub blob_mode: BlobMode,
@@ -163,6 +191,7 @@ pub struct RunOptions {
     pub progress_interval: Option<Duration>,
     pub write_timeout: Duration,
     pub shared_deletes: SharedDeletes,
+    pub spam_model_keys: SpamModelKeys,
     pub notices: Vec<Box<str>>,
 }
 
@@ -171,6 +200,7 @@ impl RunOptions {
         RunOptions {
             kind,
             direction: RunDirection::Migration,
+            source_version: SourceVersion::V016,
             edition,
             categories: CategorySet::defaults(),
             blob_mode: BlobMode::Shared,
@@ -185,7 +215,28 @@ impl RunOptions {
             progress_interval: None,
             write_timeout: WRITE_TIMEOUT,
             shared_deletes: SharedDeletes::Forbid,
+            spam_model_keys: SpamModelKeys::Own,
             notices: Vec::new(),
+        }
+    }
+
+    pub fn spam_model_shared(&self) -> bool {
+        self.blob_mode == BlobMode::Shared
+            || self.spam_model_keys == SpamModelKeys::SharedWithSource
+    }
+
+    pub fn verified_blob_store(&self) -> VerifiedBlobStore {
+        match self.direction {
+            _ if self.spam_model_shared() => VerifiedBlobStore::Shared,
+            RunDirection::Migration => VerifiedBlobStore::V1,
+            RunDirection::Rollback => VerifiedBlobStore::V016,
+        }
+    }
+
+    pub const fn source_server(&self) -> &'static str {
+        match self.direction {
+            RunDirection::Migration => self.source_version.as_str(),
+            RunDirection::Rollback => "v1",
         }
     }
 }
@@ -407,19 +458,24 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
             .collect();
         self.report(None, notices).await?;
         self.retry(|| self.source.catch_up()).await?;
-        let mut accounts = self.plan_accounts().await?;
+        let damaged = self.state.damaged_reports().await?;
+        let mut accounts = self.plan_accounts(&damaged).await?;
         let blob_records = self.registry_pass(accounts.removals_held()).await?;
         accounts.keep(&blob_records.held_accounts);
         self.check_shutdown()?;
         self.retry(|| self.target.start_server()).await?;
+        accounts.recheck(self.recheck_damaged_blobs(damaged).await?);
         self.registry_blob_pass(blob_records).await?;
         self.account_pass(accounts).await?;
         self.global_pass(GlobalPhase::Incremental).await?;
         let failed_accounts = self.failed_accounts().await?;
+        let damage = self.outstanding_damage().await?;
         let mut finalized = false;
         if self.options.kind == RunKind::Final {
             if self.options.errors == ErrorPolicy::Allow {
                 self.global_pass(GlobalPhase::Final).await?;
+                self.restore_script_blobs().await?;
+                self.rewrite_misread_blobs().await?;
                 self.finalize().await?;
                 self.accept_errors().await?;
                 finalized = true;
@@ -434,9 +490,11 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                     "not finalizing: this run reported errors; fix them and run again, or accept the losses with --allow-errors"
                 );
             } else {
-                let outstanding = self.outstanding_errors().await?;
+                let outstanding = damage + self.outstanding_errors().await?;
                 if outstanding == 0 {
                     self.global_pass(GlobalPhase::Final).await?;
+                    self.restore_script_blobs().await?;
+                    self.rewrite_misread_blobs().await?;
                     self.finalize().await?;
                     finalized = true;
                 } else {
@@ -446,6 +504,33 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                     );
                 }
             }
+        }
+        if finalized && damage > 0 {
+            tracing::warn!(
+                damage,
+                "objects that were skipped or copied with content that does not match its key were accepted with --allow-errors; list them with stalwart-migrate report"
+            );
+        }
+        if self.options.kind == RunKind::Incremental && damage > 0 {
+            tracing::warn!(
+                damage,
+                "objects were skipped or copied with content that does not match its key; the final run stops for them unless they read right by then or are accepted with --allow-errors; list them with stalwart-migrate report"
+            );
+        }
+        let replaced = self.stats.snapshot().blobs_replaced;
+        if replaced > 0 {
+            self.report(
+                None,
+                vec![Issue::new(
+                    Severity::Info,
+                    IssueKind::Changed,
+                    Subject::None,
+                    format!(
+                        "{replaced} blobs that the target could not read with the right content were replaced in its blob store; the log names each one"
+                    ),
+                )],
+            )
+            .await?;
         }
         Ok(Outcome {
             failed_accounts,
@@ -470,6 +555,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                 tuning: self.options.tuning,
                 retry: self.options.retry,
                 progress_interval: self.options.progress_interval,
+                blob_store: Some(self.options.verified_blob_store()),
             },
             self.shutdown.clone(),
         )

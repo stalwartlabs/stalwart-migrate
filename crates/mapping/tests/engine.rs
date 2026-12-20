@@ -1,6 +1,7 @@
 use mapping::{
-    Answers, Change, Direction, Instance, JmapId, Mapping, ObjectKey, Options, SchemaVersion,
-    Singletons, SourceObject, ToolQuestions,
+    Answers, Change, DefaultDomain, Direction, Edition, Instance, JmapId, Level, Mapping,
+    ObjectKey, Options, Origin, Outcome, PromptId, SchemaVersion, Singletons, SourceObject,
+    ToolQuestions,
 };
 use serde_json::{Value, json};
 
@@ -12,7 +13,7 @@ fn options() -> Options {
     }
 }
 
-fn dropped_values(outcome: &mapping::Outcome) -> Vec<(String, Option<Value>)> {
+fn dropped_values(outcome: &Outcome) -> Vec<(String, Option<Value>)> {
     outcome
         .report
         .entries
@@ -373,6 +374,166 @@ fn delete_plan_breaks_cycles_before_deleting() {
         update.properties.get("encryptionAtRest"),
         Some(&json!({"@type": "Disabled"}))
     );
+}
+
+#[test]
+fn disabled_domains_are_an_operator_decision() {
+    // One question names every disabled domain, its stored answer covers domains disabled later, and no disabled domain means no question.
+    let mapping = Mapping::embedded().expect("mapping");
+    let domain = |key: &str, value: Value| SourceObject {
+        key: ObjectKey::parse(key).expect("key"),
+        value,
+    };
+    let active = || {
+        vec![
+            domain(
+                "x:Domain/b",
+                json!({"name": "example.org", "isEnabled": true}),
+            ),
+            domain("x:Domain/c", json!({"name": "example.com"})),
+        ]
+    };
+    let disabled = |names: &[(&str, &str)]| {
+        let mut inputs = active();
+        inputs.extend(
+            names
+                .iter()
+                .map(|(key, name)| domain(key, json!({"name": name, "isEnabled": false}))),
+        );
+        inputs
+    };
+    let empty = Answers::default();
+    let none = mapping
+        .session(Direction::Forward, &empty, options())
+        .convert_all(active());
+    assert!(none.report.questions.is_empty());
+    assert!(none.report.entries.is_empty());
+
+    let asked = mapping
+        .session(Direction::Forward, &empty, options())
+        .convert_all(disabled(&[
+            ("x:Domain/d", "one.example"),
+            ("x:Domain/e", "two.example"),
+        ]));
+    assert!(!asked.is_complete());
+    let question = match asked.report.questions.as_slice() {
+        [question] => question,
+        questions => panic!("{questions:?}"),
+    };
+    assert_eq!(question.prompt, PromptId::DisabledDomains);
+    assert_eq!(
+        question.context,
+        [(
+            "disabledDomains".into(),
+            json!(["one.example", "two.example"])
+        )]
+    );
+
+    for (action, enabled) in [("enable", true), ("keep", false)] {
+        let answers = Answers::parse(&format!(
+            "version = 1\n[global.disabled_domains]\naction = \"{action}\"\n"
+        ))
+        .expect("answers");
+        let outcome = mapping
+            .session(Direction::Forward, &answers, options())
+            .convert_all(disabled(&[
+                ("x:Domain/d", "one.example"),
+                ("x:Domain/f", "later.example"),
+            ]));
+        assert!(outcome.is_complete());
+        assert_eq!(
+            outcome.report.entries.len(),
+            2,
+            "{:?}",
+            outcome.report.entries
+        );
+        for key in ["x:Domain/d", "x:Domain/f"] {
+            let key = ObjectKey::parse(key).expect("key");
+            let object = outcome
+                .objects
+                .iter()
+                .find(|o| o.key == key)
+                .expect("domain");
+            assert_eq!(object.value["enable"], json!(enabled), "{action}: {key}");
+        }
+    }
+}
+
+#[test]
+fn a_default_domain_is_asked_for_names_without_one() {
+    // Only a v0.15 source with such names raises the question, which proposes the domain most accounts use.
+    let mapping = Mapping::embedded().expect("mapping");
+    let origin = |default_domain| Options {
+        origin: Origin::V015 { default_domain },
+        ..options()
+    };
+    let bare = || {
+        origin(Some(DefaultDomain {
+            names: vec!["alice".into(), "bob".into()],
+            suggested: Some("example.org".into()),
+        }))
+    };
+    let empty = Answers::default();
+    for options in [options(), origin(None)] {
+        let outcome = mapping
+            .session(Direction::Forward, &empty, options)
+            .convert_all(Vec::new());
+        assert!(outcome.report.questions.is_empty());
+    }
+    let asked = mapping
+        .session(Direction::Forward, &empty, bare())
+        .convert_all(Vec::new());
+    assert!(!asked.is_complete());
+    let [question] = asked.report.questions.as_slice() else {
+        panic!("{:?}", asked.report.questions);
+    };
+    assert_eq!(question.prompt, PromptId::DefaultDomain);
+    assert_eq!(question.defaults.str("domain"), Some("example.org"));
+    assert_eq!(
+        question.context,
+        [("namesWithoutDomain".into(), json!(["alice", "bob"]))]
+    );
+    let answers =
+        Answers::parse("version = 1\n[global.default_domain]\ndomain = \"example.net\"\n")
+            .expect("answers");
+    let answered = mapping
+        .session(Direction::Forward, &answers, bare())
+        .convert_all(Vec::new());
+    assert!(answered.is_complete());
+}
+
+#[test]
+fn v015_roles_get_no_additional_permissions() {
+    // A custom v0.15 role keeps the exact permissions it had, while v0.16 roles that allow sign-in get those v1 needs for it.
+    let mapping = Mapping::embedded().expect("mapping");
+    let answers = Answers::default();
+    let permissions = |origin| {
+        let outcome = mapping
+            .session(
+                Direction::Forward,
+                &answers,
+                Options {
+                    origin,
+                    ..options()
+                },
+            )
+            .convert_all(vec![SourceObject {
+                key: ObjectKey::parse("x:Role/b").expect("key"),
+                value: json!({"description": "helpdesk", "enabledPermissions": {"authenticate": true}}),
+            }]);
+        let [role] = outcome.objects.as_slice() else {
+            panic!("{:?}", outcome.objects);
+        };
+        role.value["enabledPermissions"]
+            .as_object()
+            .expect("permissions")
+            .len()
+    };
+    let v015 = permissions(Origin::V015 {
+        default_domain: None,
+    });
+    assert_eq!(v015, 1);
+    assert!(permissions(Origin::V016) > v015);
 }
 
 #[test]
@@ -744,5 +905,306 @@ fn references_to_a_domain_in_another_tenant_are_errors() {
     assert!(
         text.contains("x:Domain/f, which is not in any tenant, while this object is in x:Tenant/b"),
         "{text}"
+    );
+}
+
+fn tenant_objects() -> Vec<SourceObject> {
+    let object = |object: &str, id: u64, value: Value| SourceObject {
+        key: ObjectKey::with_id(object, id),
+        value,
+    };
+    let role = |id: u64, tenant: Option<&str>, parents: Value, permissions: Value| {
+        let mut value = json!({
+            "description": format!("role {id}"),
+            "roleIds": parents,
+            "enabledPermissions": permissions,
+        });
+        if let Some(tenant) = tenant {
+            value["memberTenantId"] = tenant.into();
+        }
+        object("x:Role", id, value)
+    };
+    let account = |id: u64, tenant: Option<&str>, roles: Value, permissions: Value| {
+        let mut value = json!({
+            "@type": "User", "name": format!("u{id}"), "domainId": if tenant.is_some() { "f" } else { "g" },
+            "roles": roles, "permissions": permissions,
+        });
+        if let Some(tenant) = tenant {
+            value["memberTenantId"] = tenant.into();
+        }
+        object("x:Account", id, value)
+    };
+    let custom = |ids: Value| json!({"@type": "Custom", "roleIds": ids});
+    let inherit = || json!({"@type": "Inherit"});
+    let mail = || json!({"authenticate": true, "imapAuthenticate": true, "emailSend": true});
+    vec![
+        SourceObject {
+            key: ObjectKey::singleton("x:Authentication"),
+            value: json!({
+                "defaultUserRoleIds": {"k": true},
+                "defaultGroupRoleIds": {"k": true},
+                "defaultTenantRoleIds": {"k": true, "l": true},
+                "defaultAdminRoleIds": {"k": true, "m": true},
+            }),
+        },
+        object("x:Tenant", 1, json!({"name": "first"})),
+        object(
+            "x:Tenant",
+            2,
+            json!({"name": "second", "permissions": {"@type": "Merge",
+                "enabledPermissions": {}, "disabledPermissions": {"imapAuthenticate": true}}}),
+        ),
+        object(
+            "x:Domain",
+            5,
+            json!({"name": "a.example.org", "memberTenantId": "b"}),
+        ),
+        object("x:Domain", 6, json!({"name": "b.example.org"})),
+        role(10, None, json!({}), mail()),
+        role(
+            11,
+            None,
+            json!({}),
+            json!({"sysAccountGet": true, "sysAccountUpdate": true}),
+        ),
+        role(
+            12,
+            None,
+            json!({}),
+            json!({"sysAccountGet": true, "impersonate": true}),
+        ),
+        role(
+            13,
+            None,
+            json!({"m": true, "k": true}),
+            json!({"emailSend": true}),
+        ),
+        role(
+            14,
+            Some("b"),
+            json!({"n": true}),
+            json!({"sieveAuthenticate": true}),
+        ),
+        account(20, Some("b"), json!({"@type": "Admin"}), inherit()),
+        account(
+            21,
+            Some("b"),
+            custom(json!({"m": true, "k": true})),
+            inherit(),
+        ),
+        account(22, Some("b"), custom(json!({"o": true})), inherit()),
+        account(
+            23,
+            Some("b"),
+            custom(json!({"k": true, "n": true})),
+            inherit(),
+        ),
+        account(24, None, json!({"@type": "Admin"}), inherit()),
+        account(25, None, custom(json!({"m": true})), inherit()),
+        account(26, Some("b"), json!({"@type": "User"}), inherit()),
+    ]
+}
+
+fn converted<'o>(outcome: &'o Outcome, object: &str, id: u64) -> &'o Value {
+    let key = ObjectKey::with_id(object, id);
+    &outcome
+        .objects
+        .iter()
+        .find(|o| o.key == key)
+        .unwrap_or_else(|| panic!("{key} missing"))
+        .value
+}
+
+fn parents(value: &Value) -> Vec<u64> {
+    value["roleIds"]
+        .as_object()
+        .expect("role ids")
+        .keys()
+        .map(|id| JmapId::parse(id).expect("role id").0)
+        .collect()
+}
+
+// Without tenants, v1 would give a tenant administrator the whole server, so it becomes a user and keeps no right beyond its own mailbox.
+#[test]
+fn tenant_rights_do_not_widen_on_the_open_source_edition() {
+    let mapping = Mapping::embedded().expect("mapping");
+    let answers = Answers::default();
+    let mut objects = tenant_objects();
+    for object in &mut objects {
+        if object.key == ObjectKey::with_id("x:Account", 26) {
+            object.value["memberTenantId"] = "c".into();
+        }
+    }
+    let outcome = mapping
+        .session(
+            Direction::Forward,
+            &answers,
+            Options {
+                edition: Edition::Oss,
+                ..options()
+            },
+        )
+        .convert_all(objects);
+    let account = |id| converted(&outcome, "x:Account", id);
+    assert_eq!(account(20)["roles"], json!({"@type": "User"}));
+    assert_eq!(account(24)["roles"], json!({"@type": "Admin"}));
+    for id in [20, 24, 25] {
+        assert_ne!(account(id)["permissions"]["@type"], "Merge", "{id}");
+    }
+    for id in [21, 23] {
+        let permissions = &account(id)["permissions"];
+        assert_eq!(permissions["@type"], "Merge", "{permissions}");
+        let denied = &permissions["disabledPermissions"];
+        assert_eq!(denied["sysAccountGet"], true, "{denied}");
+        assert_eq!(denied["impersonate"], true, "{denied}");
+        assert!(denied.get("emailSend").is_none(), "{denied}");
+    }
+    assert_eq!(
+        account(26)["permissions"]["disabledPermissions"],
+        json!({"imapAuthenticate": true})
+    );
+    let warned = |text: &str| {
+        outcome
+            .report
+            .entries
+            .iter()
+            .any(|e| e.level() == Level::Warning && e.to_string().contains(text))
+    };
+    assert!(warned("u20@a.example.org administered a tenant"));
+    assert!(warned("u21@a.example.org belonged to a tenant"));
+    assert!(!warned("u24@"));
+}
+
+// v1 rejects a reference to a role outside the tenant, so each tenant gets one copy of such a role and its parents, without system-level permissions.
+#[test]
+fn tenants_get_copies_of_the_roles_they_use_from_outside() {
+    let mapping = Mapping::embedded().expect("mapping");
+    let answers = Answers::default();
+    let convert = |objects| {
+        let outcome = mapping
+            .session(Direction::Forward, &answers, options())
+            .convert_all(objects);
+        assert!(outcome.is_complete(), "{:?}", outcome.report.entries);
+        outcome
+    };
+    let outcome = convert(tenant_objects());
+    let copies: Vec<(u64, &Value)> = outcome
+        .objects
+        .iter()
+        .filter(|o| &*o.key.object == "x:Role" && o.value["memberTenantId"] == "b")
+        .filter_map(|o| match o.key.instance {
+            Instance::Id(id) if id != 14 => Some((id, &o.value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copies.len(), 3, "{copies:?}");
+    let copy = |description: &str| {
+        copies
+            .iter()
+            .find(|(_, value)| value["description"] == description)
+            .copied()
+            .unwrap_or_else(|| panic!("no {description}: {copies:?}"))
+    };
+    let (user, _) = copy("role 10 (first)");
+    let (admin, admin_role) = copy("role 12 (first)");
+    let (nested, nested_role) = copy("role 13 (first)");
+    for (id, _) in &copies {
+        assert!((1 << 30..1 << 31).contains(id), "{id}");
+    }
+    assert_eq!(admin_role["enabledPermissions"]["sysAccountGet"], true);
+    assert!(
+        admin_role["enabledPermissions"]
+            .get("impersonate")
+            .is_none()
+    );
+    let sorted = |mut ids: Vec<u64>| {
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(sorted(parents(nested_role)), sorted(vec![user, admin]));
+    assert_eq!(parents(converted(&outcome, "x:Role", 14)), [nested]);
+    let roles = |id| sorted(parents(&converted(&outcome, "x:Account", id)["roles"]));
+    assert_eq!(roles(21), sorted(vec![user, admin]));
+    assert_eq!(roles(22), [14]);
+    assert_eq!(roles(23), sorted(vec![user, nested]));
+    assert_eq!(roles(25), [12]);
+    assert_eq!(
+        converted(&outcome, "x:Role", 12)["enabledPermissions"]["impersonate"],
+        true
+    );
+    let position = |id| {
+        outcome
+            .objects
+            .iter()
+            .position(|o| o.key == ObjectKey::with_id("x:Role", id))
+    };
+    assert!(position(user) < position(nested) && position(nested) < position(14));
+    assert!(outcome.report.entries.iter().any(|e| {
+        e.level() == Level::Warning
+            && e.to_string()
+                .contains("system-level permissions impersonate")
+    }));
+
+    let mut objects = tenant_objects();
+    objects.retain(|o| o.key != ObjectKey::with_id("x:Account", 21));
+    objects.reverse();
+    for object in &mut objects {
+        if object.key == ObjectKey::with_id("x:Role", 10) {
+            object.value["enabledPermissions"]["pop3Authenticate"] = true.into();
+        }
+    }
+    let changed = convert(objects);
+    assert_eq!(
+        converted(&changed, "x:Role", user)["enabledPermissions"]["pop3Authenticate"],
+        true
+    );
+    assert_eq!(parents(converted(&changed, "x:Role", 14)), [nested]);
+
+    let mut objects = tenant_objects();
+    objects.retain(|o| {
+        ![14, 21, 22, 23]
+            .iter()
+            .any(|id| o.key.instance == Instance::Id(*id))
+    });
+    let unused = convert(objects);
+    assert!(
+        !unused
+            .objects
+            .iter()
+            .any(|o| &*o.key.object == "x:Role" && o.value.get("memberTenantId").is_some())
+    );
+}
+
+// A role of another tenant is copied too, and the copy's parents move to the tenant that uses it.
+#[test]
+fn roles_of_another_tenant_are_copied() {
+    let mapping = Mapping::embedded().expect("mapping");
+    let answers = Answers::default();
+    let mut objects = tenant_objects();
+    objects.push(SourceObject {
+        key: ObjectKey::with_id("x:Role", 15),
+        value: json!({"description": "other", "memberTenantId": "c",
+            "roleIds": {"k": true}, "enabledPermissions": {}}),
+    });
+    for object in &mut objects {
+        if object.key == ObjectKey::with_id("x:Account", 26) {
+            object.value["roles"] = json!({"@type": "Custom", "roleIds": {"p": true}});
+        }
+    }
+    let outcome = mapping
+        .session(Direction::Forward, &answers, options())
+        .convert_all(objects);
+    assert!(outcome.is_complete(), "{:?}", outcome.report.entries);
+    let [copy] = parents(&converted(&outcome, "x:Account", 26)["roles"])[..] else {
+        panic!("one role expected");
+    };
+    let copy = converted(&outcome, "x:Role", copy);
+    assert_eq!(copy["description"], "other (first)");
+    let [parent] = parents(copy)[..] else {
+        panic!("one parent expected");
+    };
+    assert_eq!(
+        converted(&outcome, "x:Role", parent)["description"],
+        "role 10 (first)"
     );
 }

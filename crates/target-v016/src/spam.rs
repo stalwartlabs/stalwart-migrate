@@ -12,9 +12,10 @@ use model::{
 };
 use store::{Serialize, rkyv, write::Archiver};
 
-use crate::{error::trc_error, target::V016Target};
+use crate::{error::trc_error, failpoint::failpoint, target::V016Target};
 
 const SPAM_MODEL_ID: u64 = 0;
+const TOO_LARGE: &str = "the v0.16 spam model is too large to replace the stored one in a single FoundationDB transaction; the stored model was left as it is and v0.16 cannot load it: delete it from the blob store so that v0.16 trains a new one";
 const FINAL_STEP_ONLY: &str =
     "the spam model is written only by the final step, after verification passes";
 const SHARED_BLOB_STORE: &str = "the v0.16 blob store is external and may be shared with v1; the spam model was left in the v1 format, which v0.16 cannot load: delete the spamClassifier and spamTrainer keys so v0.16 retrains, or rerun with --allow-shared-deletes to write v0.16's model back";
@@ -310,14 +311,26 @@ impl V016Target {
             };
             match (encoded, backend) {
                 (Some(data), _) => {
-                    blob_store
-                        .delete_blob(blob.key())
+                    let compression = server.core.email.compression;
+                    let replaced = blob_store
+                        .replace_blob_at_once(blob.key(), &data, compression)
                         .await
                         .map_err(trc_error)?;
-                    blob_store
-                        .put_blob(blob.key(), &data, server.core.email.compression)
-                        .await
-                        .map_err(trc_error)?;
+                    if !replaced {
+                        if backend.is_some() {
+                            issues.push(skipped(blob, TOO_LARGE));
+                            continue;
+                        }
+                        blob_store
+                            .delete_blob(blob.key())
+                            .await
+                            .map_err(trc_error)?;
+                        blob_store
+                            .put_blob(blob.key(), &data, compression)
+                            .await
+                            .map_err(trc_error)?;
+                    }
+                    failpoint!("spam.replaced", blob.as_str());
                     if let Some(backend) = backend {
                         issues.push(shared_change(blob, backend, SharedChange::Overwritten));
                     }
@@ -345,5 +358,38 @@ impl V016Target {
             }
         }
         Ok(WriteOutcome { issues })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use model::{SpamClassifierModel, SpamModelRecord};
+    use source_v1::spam_archive::{self, SpamBlob as V1Blob};
+
+    use super::*;
+
+    // Whether v1 decodes a model in the v0.16 format, which would make a v0.16 model look usable to v1
+    #[test]
+    fn v016_models_and_the_v1_decoder() {
+        let decoded = |model: SpamClassifierModel| {
+            let record = SpamModelRecord::Classifier(model);
+            let encoded = encode(&record).expect("encode");
+            (record, spam_archive::decode(V1Blob::Classifier, &encoded))
+        };
+        let (_, disabled) = decoded(SpamClassifierModel::Disabled);
+        assert!(disabled.is_err(), "{disabled:?}");
+        let (fh, read) = decoded(SpamClassifierModel::Fh {
+            parameters: vec![0.5; 8],
+            bias: 0.25,
+            last_trained_at: 7,
+        });
+        assert_eq!(read.expect("Fh decodes"), fh);
+        let (ccfh, read) = decoded(SpamClassifierModel::Ccfh {
+            parameters: vec![0.5; 8],
+            indicators: vec![0.75; 8],
+            bias: 0.25,
+            last_trained_at: 7,
+        });
+        assert_ne!(read.expect("Ccfh decodes"), ccfh);
     }
 }

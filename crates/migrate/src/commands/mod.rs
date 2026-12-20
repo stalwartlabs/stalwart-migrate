@@ -7,6 +7,7 @@
 mod adapters;
 mod final_report;
 mod format;
+pub(crate) mod legacy;
 mod report;
 pub mod run;
 mod status;

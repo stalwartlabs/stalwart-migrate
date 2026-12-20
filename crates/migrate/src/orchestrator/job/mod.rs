@@ -66,8 +66,8 @@ pub(crate) struct Previous {
 }
 
 pub(crate) struct AccountJob<'x, S, T, St, C> {
-    context: &'x Arc<Context<S, T, St, C>>,
-    account_id: u32,
+    pub(in crate::orchestrator) context: &'x Arc<Context<S, T, St, C>>,
+    pub(in crate::orchestrator) account_id: u32,
     counter: u64,
     bounds: ChangeBounds,
     previous: Option<Previous>,
@@ -116,6 +116,7 @@ impl<'x, S: Source, T: Target, St: StateStore, C: RegistryConverter> AccountJob<
         {
             return Ok(());
         }
+        self.context.sync_blobs().await?;
         self.context
             .state
             .set_cursor(self.account_id, collection, mode, last_id)
@@ -145,7 +146,7 @@ impl<'x, S: Source, T: Target, St: StateStore, C: RegistryConverter> AccountJob<
         Ok(())
     }
 
-    fn includes(&self, collection: Collection) -> bool {
+    pub(super) fn includes(&self, collection: Collection) -> bool {
         RecordBatch::has_records(collection)
             && self
                 .context

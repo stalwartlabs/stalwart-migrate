@@ -231,6 +231,141 @@ pub struct TrainingSample {
     pub account_id: u32,
 }
 
+const ABSENT: u8 = 0;
+const FOUND: u8 = 1;
+const UNDECODABLE: u8 = 2;
+
+pub struct SpamModelDigest(blake3::Hasher);
+
+impl Default for SpamModelDigest {
+    fn default() -> Self {
+        SpamModelDigest(blake3::Hasher::new())
+    }
+}
+
+impl SpamModelDigest {
+    pub fn absent(&mut self, kind: SpamModelKind) {
+        self.kind(kind, ABSENT);
+    }
+
+    pub fn undecodable(&mut self, kind: SpamModelKind) {
+        self.kind(kind, UNDECODABLE);
+    }
+
+    pub fn record(&mut self, record: &SpamModelRecord) {
+        self.kind(record.kind(), FOUND);
+        match record {
+            SpamModelRecord::Classifier(model) => self.classifier(model),
+            SpamModelRecord::Trainer(model) => self.trainer(model),
+        }
+    }
+
+    pub fn finish(&self) -> [u8; 16] {
+        let mut out = [0; 16];
+        self.0.finalize_xof().fill(&mut out);
+        out
+    }
+
+    fn kind(&mut self, kind: SpamModelKind, state: u8) {
+        self.len(kind.as_str().len());
+        self.0.update(kind.as_str().as_bytes());
+        self.0.update(&[state]);
+    }
+
+    fn len(&mut self, len: usize) {
+        self.0.update(&(len as u64).to_le_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.0.update(&value.to_le_bytes());
+    }
+
+    fn f32(&mut self, value: f32) {
+        self.0.update(&value.to_bits().to_le_bytes());
+    }
+
+    fn f64(&mut self, value: f64) {
+        self.0.update(&value.to_bits().to_le_bytes());
+    }
+
+    fn f32s(&mut self, values: &[f32]) {
+        self.len(values.len());
+        for value in values {
+            self.f32(*value);
+        }
+    }
+
+    fn classifier(&mut self, model: &SpamClassifierModel) {
+        match model {
+            SpamClassifierModel::Fh {
+                parameters,
+                bias,
+                last_trained_at,
+            } => {
+                self.0.update(&[0]);
+                self.f32s(parameters);
+                self.f32(*bias);
+                self.u64(*last_trained_at);
+            }
+            SpamClassifierModel::Ccfh {
+                parameters,
+                indicators,
+                bias,
+                last_trained_at,
+            } => {
+                self.0.update(&[1]);
+                self.f32s(parameters);
+                self.f32s(indicators);
+                self.f32(*bias);
+                self.u64(*last_trained_at);
+            }
+            SpamClassifierModel::Disabled => {
+                self.0.update(&[2]);
+            }
+        }
+    }
+
+    fn trainer(&mut self, model: &SpamTrainerModel) {
+        match &model.optimizer {
+            SpamOptimizer::Fh(weights) => {
+                self.0.update(&[0]);
+                self.ftrl(weights);
+            }
+            SpamOptimizer::Ccfh {
+                weights,
+                indicators,
+            } => {
+                self.0.update(&[1]);
+                self.ftrl(weights);
+                self.ftrl(indicators);
+            }
+        }
+        self.reservoir(&model.spam);
+        self.reservoir(&model.ham);
+        self.u64(model.last_id);
+    }
+
+    fn ftrl(&mut self, ftrl: &Ftrl) {
+        for value in [ftrl.alpha, ftrl.beta, ftrl.l1_ratio, ftrl.l2_ratio] {
+            self.f64(value);
+        }
+        self.len(ftrl.zn.len());
+        for weight in ftrl.zn.iter().chain([&ftrl.zn_bias]) {
+            self.f32(weight.z);
+            self.f64(weight.n);
+        }
+    }
+
+    fn reservoir(&mut self, reservoir: &SampleReservoir) {
+        self.len(reservoir.samples.len());
+        for sample in &reservoir.samples {
+            self.0.update(&sample.blob_hash.0);
+            self.0.update(&sample.account_id.to_le_bytes());
+        }
+        self.u64(reservoir.total_seen);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +382,42 @@ mod tests {
         assert!(model(f32::NAN).bit_eq(&model(f32::NAN)));
         assert!(!model(0.0).bit_eq(&model(-0.0)));
         assert!(!model(1.0).bit_eq(&model(2.0)));
+    }
+
+    // The digest follows the model's values bit for bit and tells kinds, variants and absent models apart
+    #[test]
+    fn digests_follow_the_values() {
+        let digest = |records: &[SpamModelRecord], absent: &[SpamModelKind]| {
+            let mut digest = SpamModelDigest::default();
+            records.iter().for_each(|record| digest.record(record));
+            absent.iter().for_each(|kind| digest.absent(*kind));
+            digest.finish()
+        };
+        let fh = |bias: f32| {
+            SpamModelRecord::Classifier(SpamClassifierModel::Fh {
+                parameters: vec![f32::NAN, 1.0],
+                bias,
+                last_trained_at: 7,
+            })
+        };
+        let ccfh = SpamModelRecord::Classifier(SpamClassifierModel::Ccfh {
+            parameters: vec![f32::NAN, 1.0],
+            indicators: Vec::new(),
+            bias: 1.0,
+            last_trained_at: 7,
+        });
+        assert_eq!(digest(&[fh(f32::NAN)], &[]), digest(&[fh(f32::NAN)], &[]));
+        assert_ne!(digest(&[fh(0.0)], &[]), digest(&[fh(-0.0)], &[]));
+        assert_ne!(digest(&[fh(1.0)], &[]), digest(&[ccfh], &[]));
+        assert_ne!(
+            digest(&[], &[SpamModelKind::Classifier]),
+            digest(&[], &[SpamModelKind::Trainer])
+        );
+        let mut undecodable = SpamModelDigest::default();
+        undecodable.undecodable(SpamModelKind::Classifier);
+        assert_ne!(
+            undecodable.finish(),
+            digest(&[], &[SpamModelKind::Classifier])
+        );
     }
 }

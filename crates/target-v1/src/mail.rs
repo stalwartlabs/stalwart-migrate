@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use std::borrow::Cow;
+use crate::failpoint::failpoint;
+use std::{borrow::Cow, time::Duration};
 
 use common::{MAX_RECEIVED_AT, MessageUid, Server, storage::index::ObjectIndexBuilder};
 use email::{
@@ -27,14 +28,15 @@ use email::{
 use futures::{StreamExt, stream};
 use mail_parser::MessageParser;
 use model::{
-    AclRecord, BlobCache, EmailAddressRecord, EmailRecord, Explanation, IdentityRecord, Issue,
-    IssueKind, MailboxRecord, Severity, SieveRecord, SmtpAddressRecord, Subject, SubmissionRecord,
-    WriteMode, WriteOutcome,
+    AclRecord, BlobCache, BlobWrite, EmailAddressRecord, EmailRecord, Explanation, IdentityRecord,
+    Issue, IssueKind, MailboxRecord, Severity, SieveRecord, SmtpAddressRecord, Subject,
+    SubmissionRecord, WriteMode, WriteOutcome, damaged_blob_message, store_blob,
 };
 use store::{
     ValueKey,
     write::{Archive, ArchiveBytes, SlotRange},
 };
+use tokio::time::sleep;
 use types::{
     acl::{Acl, AclGrant},
     blob_hash::BlobHash,
@@ -45,6 +47,7 @@ use types::{
 use utils::map::{bitmap::Bitmap, vec_map::VecMap};
 
 use crate::{
+    blobs::SharedObjects,
     error::trc_error,
     objects::{delete_object, write_object},
     target::V1Target,
@@ -52,6 +55,8 @@ use crate::{
     writer::{AccountContext, BLOB_CONCURRENCY},
 };
 
+const DAMAGED_BLOB_READS: u32 = 4;
+const DAMAGED_BLOB_DELAY: Duration = Duration::from_millis(250);
 const ACL_MASK: u64 = (1 << (Acl::ModifyRSVP as u64 + 1)) - 1;
 const ATTACHMENT_BITS: u32 = (1 << HASATTACHMENT) | (1 << HASNOATTACHMENT);
 
@@ -278,55 +283,85 @@ impl V1Target {
         batch.commit(&self.store).await
     }
 
+    pub(crate) async fn adopt_scripts(
+        &self,
+        account_id: u32,
+        records: &[SieveRecord],
+        blobs: &BlobCache,
+    ) -> model::Result<()> {
+        let server = self.server()?;
+        for record in records {
+            let Ok(Some(script)) = script_body(server, account_id, record, blobs).await? else {
+                continue;
+            };
+            let hash = BlobHash::generate(&script);
+            if self.store.blob_exists(&hash).await.map_err(trc_error)? {
+                continue;
+            }
+            self.create_blob(&model::BlobHash(hash.0), &script).await?;
+            failpoint!("sieve.shared_blob");
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn restore_script_blobs(
+        &self,
+        account_id: u32,
+        records: &[SieveRecord],
+        blobs: &BlobCache,
+    ) -> model::Result<u64> {
+        let server = self.server()?;
+        let mut restored = 0;
+        for record in records {
+            let Ok(Some(script)) = script_body(server, account_id, record, blobs).await? else {
+                continue;
+            };
+            let hash = BlobHash::generate(&script);
+            if store_blob(
+                &SharedObjects(server),
+                &model::BlobHash(hash.0),
+                &script,
+                model::Seen::Unknown,
+            )
+            .await?
+                != BlobWrite::AlreadyStored
+            {
+                restored += 1;
+            }
+        }
+        Ok(restored)
+    }
+
     pub(crate) async fn write_sieve_scripts(
         &self,
-        server: &Server,
         context: &AccountContext,
         account_id: u32,
         records: &[SieveRecord],
         mode: WriteMode,
+        blobs: &BlobCache,
         outcome: &mut WriteOutcome,
     ) -> model::Result<()> {
+        let server = self.server()?;
         for record in records {
-            let managed;
-            let blob;
-            let (name, raw): (&str, &[u8]) = match (&record.vacation, record.document_id) {
-                (Some(vacation), MANAGED_SCRIPT_ID) => {
-                    let account = server.account_info(account_id).await.map_err(trc_error)?;
-                    let mut script = ManagedScript::default();
-                    script.set_vacation(ManagedVacation {
-                        is_enabled: true,
-                        from_date: vacation.from_date,
-                        to_date: vacation.to_date,
-                        subject: vacation.subject.clone(),
-                        text_body: vacation.text_body.clone(),
-                        html_body: vacation.html_body.clone(),
-                    });
-                    managed = script.emit(None, account.addresses(), None);
-                    (MANAGED_SCRIPT_NAME, managed.as_bytes())
-                }
-                _ => {
-                    let Some(bytes) = server
-                        .get_blob(record.blob_hash.as_bytes(), 0..usize::MAX)
-                        .await
-                        .map_err(trc_error)?
-                    else {
-                        outcome.issues.push(issue(
-                            Severity::Error,
-                            IssueKind::Failed,
-                            model::Collection::SieveScript,
-                            record.document_id,
-                            format!("sieve script blob {} is missing", record.blob_hash),
-                        ));
-                        continue;
-                    };
-                    blob = bytes;
-                    let raw = blob
-                        .get(..usize::try_from(record.size).unwrap_or(usize::MAX))
-                        .unwrap_or(&blob);
-                    (record.name.as_str(), raw)
+            let name = if is_managed(record) {
+                MANAGED_SCRIPT_NAME
+            } else {
+                record.name.as_str()
+            };
+            let raw = match script_body(server, account_id, record, blobs).await? {
+                Ok(Some(raw)) => raw,
+                unreadable => {
+                    outcome.issues.push(issue(
+                        Severity::Error,
+                        IssueKind::Failed,
+                        model::Collection::SieveScript,
+                        record.document_id,
+                        unreadable_blob("sieve script", record.blob_hash, unreadable.err()),
+                    ));
+                    continue;
                 }
             };
+            let raw = &*raw;
             let mut script =
                 SieveScript::new(name, BlobHash::default()).with_size(raw.len() as u32);
             match server.core.sieve.untrusted_compiler.compile(raw) {
@@ -341,14 +376,18 @@ impl V1Target {
                     ),
                 )),
             }
+            let blob_hash = BlobHash::generate(raw);
+            if !self
+                .store
+                .blob_exists(&blob_hash)
+                .await
+                .map_err(trc_error)?
+            {
+                self.store_blob(&model::BlobHash(blob_hash.0), raw, model::Seen::Unknown)
+                    .await?;
+            }
             let (blob_hash, hold) = server
-                .hold_blob(
-                    account_id,
-                    BlobHash::generate(raw),
-                    raw,
-                    60,
-                    &server.core.blob.email,
-                )
+                .hold_blob(account_id, blob_hash, raw, 60, &server.core.blob.email)
                 .await
                 .map_err(trc_error)?;
             script = script.with_blob_hash(blob_hash);
@@ -390,7 +429,7 @@ impl V1Target {
         let limits = &server.core.email.limits;
         let mut batch = self.import_batch(account_id);
         let fetches = stream::iter(records.iter().map(email_blob_hash))
-            .map(|hash| email_body(server, blobs, hash))
+            .map(|hash| stored_body(server, blobs, hash))
             .buffered(BLOB_CONCURRENCY);
         let mut prefetched = match mode {
             WriteMode::Create => Some(fetches.left_stream()),
@@ -443,17 +482,29 @@ impl V1Target {
 
             let raw = match prefetched {
                 Some(raw) => raw,
-                None => email_body(server, blobs, record.blob_hash).await,
+                None => stored_body(server, blobs, record.blob_hash).await,
             };
-            let Some(raw) = raw.map_err(trc_error)? else {
-                outcome.issues.push(issue(
-                    Severity::Error,
-                    IssueKind::Failed,
-                    model::Collection::Email,
-                    record.document_id,
-                    format!("message blob {} is missing", record.blob_hash),
-                ));
-                continue;
+            let raw = match raw? {
+                Ok(Some(StoredBody { content, damaged })) => {
+                    if damaged {
+                        outcome.issues.push(damaged_blob(
+                            model::Collection::Email,
+                            record.document_id,
+                            record.blob_hash,
+                        ));
+                    }
+                    content
+                }
+                unreadable => {
+                    outcome.issues.push(issue(
+                        Severity::Error,
+                        IssueKind::Failed,
+                        model::Collection::Email,
+                        record.document_id,
+                        unreadable_blob("message", record.blob_hash, unreadable.err()),
+                    ));
+                    continue;
+                }
             };
             let Some(message) = MessageParser::new().parse(&raw) else {
                 outcome.issues.push(issue(
@@ -629,17 +680,110 @@ fn email_blob_hash(record: &EmailRecord) -> model::BlobHash {
     record.blob_hash
 }
 
-async fn email_body<'x>(
+fn damaged_blob(collection: model::Collection, document_id: u32, hash: model::BlobHash) -> Issue {
+    issue(
+        Severity::Warning,
+        IssueKind::Changed,
+        collection,
+        document_id,
+        damaged_blob_message(&hash),
+    )
+    .explaining(Explanation::DamagedBlob(hash))
+}
+
+type Readable<T> = Result<Option<T>, model::Error>;
+
+fn readable<T>(read: trc::Result<Option<T>>) -> model::Result<Readable<T>> {
+    match read.map_err(trc_error) {
+        Err(err) if err.is_transient() || err.is_fatal() => Err(err),
+        read => Ok(read),
+    }
+}
+
+fn unreadable_blob(what: &str, hash: model::BlobHash, err: Option<model::Error>) -> String {
+    match err {
+        Some(err) => format!(
+            "{what} blob {hash} cannot be decoded ({}); the object was not copied, and v1 has it only as an earlier run left it, if one copied it",
+            err.message()
+        ),
+        None => format!("{what} blob {hash} is missing"),
+    }
+}
+
+async fn script_body<'x>(
+    server: &Server,
+    account_id: u32,
+    record: &SieveRecord,
+    blobs: &'x BlobCache,
+) -> model::Result<Readable<Cow<'x, [u8]>>> {
+    if let Some(vacation) = record.vacation.as_ref().filter(|_| is_managed(record)) {
+        let account = server.account_info(account_id).await.map_err(trc_error)?;
+        let mut script = ManagedScript::default();
+        script.set_vacation(ManagedVacation {
+            is_enabled: true,
+            from_date: vacation.from_date,
+            to_date: vacation.to_date,
+            subject: vacation.subject.clone(),
+            text_body: vacation.text_body.clone(),
+            html_body: vacation.html_body.clone(),
+        });
+        let script = script.emit(None, account.addresses(), None);
+        return Ok(Ok(Some(Cow::Owned(script.as_bytes().to_vec()))));
+    }
+    Ok(match stored_body(server, blobs, record.blob_hash).await? {
+        Ok(Some(body)) if body.damaged || blobs.is_damaged(&record.blob_hash) => {
+            Err(model::Error::account("the content does not match its key"))
+        }
+        Ok(Some(body)) => Ok(Some(match body.content {
+            Cow::Borrowed(blob) => Cow::Borrowed(record.script(blob)),
+            Cow::Owned(mut blob) => {
+                blob.truncate(record.script(&blob).len());
+                Cow::Owned(blob)
+            }
+        })),
+        Ok(None) => Ok(None),
+        Err(err) => Err(err),
+    })
+}
+
+fn is_managed(record: &SieveRecord) -> bool {
+    record.vacation.is_some() && record.document_id == MANAGED_SCRIPT_ID
+}
+
+struct StoredBody<'x> {
+    content: Cow<'x, [u8]>,
+    damaged: bool,
+}
+
+async fn stored_body<'x>(
     server: &Server,
     blobs: &'x BlobCache,
     hash: model::BlobHash,
-) -> trc::Result<Option<Cow<'x, [u8]>>> {
-    match blobs.get(&hash) {
-        Some(data) => Ok(Some(Cow::Borrowed(data))),
-        None => server
-            .get_blob(hash.as_bytes(), 0..usize::MAX)
-            .await
-            .map(|data| data.map(Cow::Owned)),
+) -> model::Result<Readable<StoredBody<'x>>> {
+    if let Some(data) = blobs.get(&hash) {
+        return Ok(Ok(Some(StoredBody {
+            content: Cow::Borrowed(data),
+            damaged: false,
+        })));
+    }
+    let mut reads = 1;
+    loop {
+        let read = readable(server.get_blob(hash.as_bytes(), 0..usize::MAX).await)?;
+        let damaged = match &read {
+            Ok(Some(data)) => !hash.matches(data),
+            Ok(None) => false,
+            Err(_) => true,
+        };
+        if !damaged || reads == DAMAGED_BLOB_READS || blobs.is_damaged(&hash) {
+            return Ok(read.map(|data| {
+                data.map(|data| StoredBody {
+                    content: Cow::Owned(data),
+                    damaged: damaged && !blobs.is_damaged(&hash),
+                })
+            }));
+        }
+        sleep(DAMAGED_BLOB_DELAY.saturating_mul(reads)).await;
+        reads += 1;
     }
 }
 

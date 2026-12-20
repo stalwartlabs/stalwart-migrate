@@ -84,7 +84,11 @@ async fn email_replace_with_a_small_pool_finishes() {
     let target = small_pool_target(dir.path()).await;
     let blob_hash = BlobHash(*blake3::hash(MESSAGE).as_bytes());
     target
-        .put_blob(&blob_hash, Bytes::from_static(MESSAGE))
+        .put_blob(
+            &blob_hash,
+            Bytes::from_static(MESSAGE),
+            model::Seen::Unknown,
+        )
         .await
         .expect("blob");
     target

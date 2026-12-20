@@ -486,6 +486,13 @@ impl Finalizer<'_, '_> {
                 }
                 Flow::Keep
             }
+            Type::String {
+                max_image_len: Some(max),
+                ..
+            } if value.as_str().is_some_and(|image| image.len() > *max) => {
+                self.drop(None, DropReason::Invalid, None);
+                Flow::Remove
+            }
             Type::Enum(name) => match value.as_str() {
                 Some(v) if self.session.target.enum_has(name, v) => Flow::Keep,
                 Some(v) => {

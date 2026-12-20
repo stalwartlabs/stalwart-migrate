@@ -24,7 +24,7 @@ use model::{
     AddressBookRecord, CalendarEventRecord, CalendarPreferencesRecord, CalendarRecord,
     ChangedByRecord, ContactRecord, DavNameRecord, DeadPropertyRecord, DeadPropertyTag,
     EventNotificationRecord, EventPreferencesRecord, Explanation, FileNodeRecord, IssueKind,
-    Severity, TimeZoneRecord, WriteMode, WriteOutcome,
+    Severity, TimeZoneRecord, WriteMode, WriteOutcome, encoded_file_name,
 };
 use store::write::{BatchBuilder, now};
 use trc::AddContext;
@@ -326,7 +326,7 @@ impl V016Target {
         for record in records {
             let node = FileNode {
                 parent_id: stored_parent(record.parent_id),
-                name: record.name.clone(),
+                name: encoded_file_name(&record.name).into_owned(),
                 display_name: record.display_name.clone(),
                 file: record.file.as_ref().map(|file| FileProperties {
                     blob_hash: BlobHash(file.blob_hash.0),

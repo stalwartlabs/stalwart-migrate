@@ -13,33 +13,37 @@ use std::{
 };
 
 use mapping::{
-    Answers, Direction, Mapping, Normalize, Options, PromptId, Singletons, ToolQuestions,
+    Answers, Direction, Mapping, Normalize, Options, Origin, PromptId, Singletons, ToolQuestions,
 };
 use model::{
     Category, CategorySet, Edition, RegistryEntries, RegistryId, RegistryKey, RegistryRecord,
-    SharedDeletes, SharedPlan, SharedService, Target, TargetClaim,
+    SharedDeletes, SharedPlan, SharedService, Source, Target, TargetClaim,
 };
 use source_v1::V1Source;
+use source_v015::V015_ROLE_IDS;
 use source_v016::V016Source;
 use state::{MetaKey, RegistryStatus, RunStatus, SqliteState, StateStore};
+use target_v1::V1Target;
 
 use super::{
     CommandError, EXIT_FAILURE, EXIT_INTERRUPTED,
-    adapters::{self, BlobOwner},
-    final_report::{CUTOVER_CHECKLIST, FINAL_REPORT_FILE, write_final_report},
+    adapters::{self, Adapters, BlobOwner, TargetBlobs},
+    final_report::{FINAL_REPORT_FILE, cutover_checklist, write_final_report},
+    legacy::{LegacySource, OpenedSource},
 };
 use crate::{
     cli::{CategoryArgs, Command, PrepareArgs, RollbackArgs, RunArgs, VerifyArgs},
     converter::{ForwardState, MappingConverter, Original, mapping_edition},
     orchestrator::{
-        AfterFinal, BlobMode, ErrorPolicy, GlobalCheck, MIN_SAMPLE_ACCOUNTS, Orchestrator,
-        RegistryConverter, RemovalPolicy, RetryPolicy, RunDirection, RunError, RunKind, RunOptions,
-        RunSummary, StoreIdentity, VerifyOptions, VerifyScope, VerifySummary, read_registry,
-        registry_categories,
+        AfterFinal, BlobMode, DefinitionHash, ErrorPolicy, GlobalCheck, MIN_SAMPLE_ACCOUNTS,
+        Orchestrator, RegistryConverter, RemovalPolicy, RetryPolicy, RunDirection, RunError,
+        RunKind, RunOptions, RunSummary, SourceVersion, SpamModelKeys, StoreIdentity,
+        VerifiedBlobStore, VerifyOptions, VerifyScope, VerifySummary, read_registry,
+        registry_categories, verify as compare,
     },
     paths::{Owner, PathMap, adopt_created, apply_owner, running_as_root},
     prepare::{
-        ANSWERS_FILE, Confirmation, Prepare, StdTerminal, TERMINAL_REQUIRED, has_terminal,
+        ANSWERS_FILE, Confirmation, Objects, Prepare, StdTerminal, TERMINAL_REQUIRED, has_terminal,
         load_answers, source_objects, summary, write_outputs,
     },
     shutdown::Shutdown,
@@ -49,10 +53,13 @@ const REGISTRY_PAGE: usize = 1000;
 const FINAL_CONFIRMATION: &str = "yes";
 const BLOB_STORE_OBJECT: &str = "BlobStore";
 const DEFAULT_BLOB_STORE: &str = "Default";
+const ROLE_OBJECT: &str = "Role";
 const SHARED_SPAM_MODEL_UNDECIDED: &str = "the v0.16 target shares its blob store with v1, which holds the spam model under the same keys in the v1 format, and v0.16 fails on every start while it finds that format there; pass --allow-shared-deletes to write the v0.16 model back, or --keep-v1-spam-model to leave v1's model in place";
 const KEEP_V1_SPAM_MODEL: &str = "the spam model was not rolled back (--keep-v1-spam-model): v0.16 cannot load the v1 model; delete the blobs STALWART_SPAM_CLASSIFIER_MODEL.lz4 and STALWART_SPAM_TRAIN_DATA.lz4 from the blob store before starting v0.16, which then retrains";
 const NOT_ROLLED_BACK_CATEGORIES: [Category; 3] =
     [Category::Queue, Category::Tasks, Category::Telemetry];
+const MIGRATED_FROM_V015: &str = "the v1 --source was migrated from v0.15, whose built-in roles it still holds, and there is no rollback to v0.15 or to v0.16 for it";
+const NO_V015_ROLLBACK: &str = "the --forward-state belongs to a migration from v0.15, and there is no rollback to v0.15; the v0.15 store was not changed, but it lacks everything v1 received since, and with a shared blob store it lacks the blobs v1 deleted";
 const NOT_ROLLED_BACK: &str = "queued messages, outbound report aggregation (internal DMARC and TLS reports), tasks and telemetry are not rolled back; v1 keeps delivering what is queued there";
 
 #[cfg(feature = "enterprise")]
@@ -64,6 +71,7 @@ pub const EDITION: Edition = Edition::Community;
 pub struct AdapterConfig {
     pub source: PathBuf,
     pub target: PathBuf,
+    pub legacy: LegacySource,
     pub path_map: PathMap,
     pub target_path_map: PathMap,
     pub fdb_txn_bytes: u64,
@@ -93,6 +101,24 @@ impl BlobLocation {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobQuestion {
+    Asked,
+    NotAsked,
+}
+
+impl BlobQuestion {
+    fn of(blobs: BlobLocation, target: TargetBlobs, answered: Option<BlobMode>) -> Self {
+        if blobs == BlobLocation::External
+            && (target == TargetBlobs::OtherStore || answered.is_some())
+        {
+            BlobQuestion::Asked
+        } else {
+            BlobQuestion::NotAsked
+        }
+    }
+}
+
 pub fn summary_exit_code(summary: &RunSummary) -> u8 {
     match summary.status {
         RunStatus::Interrupted => EXIT_INTERRUPTED,
@@ -101,13 +127,31 @@ pub fn summary_exit_code(summary: &RunSummary) -> u8 {
     }
 }
 
-pub fn mapping_options(edition: Edition, blobs: BlobLocation) -> Options {
+fn source_options(source: &OpenedSource, answers: &Answers, target_path_map: &PathMap) -> Options {
+    let blobs = BlobQuestion::of(
+        BlobLocation::of(source.reader()),
+        adapters::target_blobs(source.reader(), target_path_map),
+        answer_blob_mode(answers),
+    );
+    let options = mapping_options(EDITION, blobs);
+    match source.version() {
+        SourceVersion::V015 => Options {
+            singletons: Singletons::AsGiven,
+            origin: source.origin(),
+            ..options
+        },
+        SourceVersion::V016 => options,
+    }
+}
+
+pub fn mapping_options(edition: Edition, blobs: BlobQuestion) -> Options {
     Options {
         edition: mapping_edition(edition),
-        external_blob_store: blobs == BlobLocation::External,
+        ask_blob_store: blobs == BlobQuestion::Asked,
         tool_questions: ToolQuestions::Ask,
         normalize: Normalize::From016x,
         singletons: Singletons::Synthesize,
+        origin: Origin::V016,
     }
 }
 
@@ -154,17 +198,52 @@ pub fn answer_blob_mode(answers: &Answers) -> Option<BlobMode> {
         })
 }
 
-fn blob_mode(answered: Option<BlobMode>, blobs: BlobLocation) -> BlobMode {
-    match (blobs, answered) {
-        (BlobLocation::External, answered) => answered.unwrap_or(BlobMode::Shared),
+fn blob_mode(
+    answered: Option<BlobMode>,
+    blobs: BlobLocation,
+    target: TargetBlobs,
+) -> Result<BlobMode, CommandError> {
+    Ok(match (blobs, answered) {
+        (BlobLocation::External, _) if target == TargetBlobs::Nested => {
+            return Err(usage(
+                "--target-path-map places the v1 blob store inside the source blob store, or the other way round; map it to the same directory to reuse the blobs, or to a separate one to copy them",
+            ));
+        }
+        (BlobLocation::External, None | Some(BlobMode::Shared))
+            if target != TargetBlobs::SameStore =>
+        {
+            return Err(usage(match answered {
+                None => {
+                    "--target-path-map gives v1 another blob store directory, where it would not find the blobs unless they are copied; repeat prepare with the same --target-path-map and answer the blob store question with copy, or map the path to the directory of the source blob store"
+                }
+                Some(_) => {
+                    "the blob store question is answered with reuse, but --target-path-map gives v1 another directory, where it would not find the blobs; map it to the directory of the source blob store, or answer copy"
+                }
+            }));
+        }
+        (BlobLocation::External, Some(BlobMode::Copy)) => match target {
+            TargetBlobs::OtherStore => BlobMode::Copy,
+            TargetBlobs::SameStore => {
+                tracing::warn!(
+                    "v1 uses the same blob store as the source, so the blobs are shared and not copied; only a file system blob store can be copied, with --target-path-map naming its new location"
+                );
+                BlobMode::Shared
+            }
+            TargetBlobs::Mixed | TargetBlobs::Nested => {
+                return Err(usage(
+                    "the blobs can be copied only when --target-path-map moves every shard of the blob store; map every shard, or answer the blob store question with reuse and map none",
+                ));
+            }
+        },
+        (BlobLocation::External, _) => BlobMode::Shared,
         (BlobLocation::DataStore, Some(BlobMode::Shared)) => {
             tracing::warn!(
-                "the v0.16 blobs are stored in the data store and cannot be shared with v1; they are copied"
+                "the source blobs are stored in the data store and cannot be shared with v1; they are copied"
             );
             BlobMode::Copy
         }
         (BlobLocation::DataStore, _) => BlobMode::Copy,
-    }
+    })
 }
 
 fn check_edition(answers: &Answers) -> Result<(), CommandError> {
@@ -227,6 +306,7 @@ pub fn plan_run(args: &RunArgs) -> Result<RunPlan, CommandError> {
     options.final_observation = Duration::from_secs(args.final_observation);
     options.progress_interval =
         (args.progress_interval > 0).then(|| Duration::from_secs(args.progress_interval));
+    let legacy = LegacySource::new(&args.legacy, &answers);
     Ok(RunPlan {
         options,
         mapping: load_mapping()?,
@@ -234,6 +314,7 @@ pub fn plan_run(args: &RunArgs) -> Result<RunPlan, CommandError> {
         adapters: AdapterConfig {
             source: args.source.source.clone(),
             target: args.target.clone(),
+            legacy,
             path_map: args.source.path_map(),
             target_path_map: PathMap::new(args.target_path_map.clone()),
             fdb_txn_bytes: args.tuning.fdb_txn_bytes,
@@ -255,24 +336,39 @@ pub(super) async fn prepare(
         load_answers(&args.state.state).map_err(|err| usage(err.to_string().into_boxed_str()))?;
     check_edition(&answers)?;
     answers.remove(PromptId::Edition, None);
-    let source = adapters::open_source(&args.source.source, &args.source.path_map()).await?;
-    let (objects, unreadable) = source_objects(&source, RetryPolicy::default(), REGISTRY_PAGE)
-        .await
-        .map_err(|err| CommandError::Adapter(err.to_string().into_boxed_str()))?;
+    let source = adapters::open_source(
+        &args.source.source,
+        &args.source.path_map(),
+        &LegacySource::new(&args.legacy, &answers),
+    )
+    .await?;
+    let (objects, unreadable) = match &source {
+        OpenedSource::V016(source) => {
+            let (objects, unreadable) =
+                source_objects(&**source, RetryPolicy::default(), REGISTRY_PAGE)
+                    .await
+                    .map_err(|err| CommandError::Adapter(err.to_string().into_boxed_str()))?;
+            (Objects::Listed(objects), unreadable)
+        }
+        OpenedSource::V015(source) => (Objects::Converted(source), Vec::new()),
+    };
     tracing::info!(
         source = %args.source.source.display(),
         state = %args.state.state.display(),
-        objects = objects.len(),
+        source_version = source.version().as_str(),
+        objects = objects.listed(),
         unreadable = unreadable.len(),
         "prepare"
     );
-    let blobs = BlobLocation::of(&source);
+    let blobs = BlobLocation::of(source.reader());
     if blobs == BlobLocation::DataStore {
         answers.remove(PromptId::BlobStore, None);
     }
+    let target_path_map = PathMap::new(args.target_path_map.clone());
     let prepare = Prepare {
         mapping: &mapping,
-        options: mapping_options(EDITION, blobs),
+        options: source_options(&source, &answers, &target_path_map),
+        version: source.version(),
         objects,
         unreadable,
     };
@@ -300,6 +396,33 @@ pub(super) async fn prepare(
     })
 }
 
+struct Migration {
+    target: Arc<V1Target>,
+    reader: Arc<V1Source>,
+    state: Arc<SqliteState>,
+    converter: Arc<MappingConverter>,
+    options: RunOptions,
+    shutdown: Shutdown,
+}
+
+impl Migration {
+    async fn run<S: Source>(self, source: Arc<S>) -> Result<RunSummary, RunError> {
+        Box::pin(
+            Orchestrator::new(
+                source,
+                self.target,
+                self.reader,
+                self.state,
+                self.converter,
+                self.options,
+                self.shutdown,
+            )
+            .run(),
+        )
+        .await
+    }
+}
+
 pub(super) async fn run(args: &RunArgs, shutdown: Shutdown) -> Result<ExitCode, CommandError> {
     let mut plan = plan_run(args)?;
     let is_final = plan.options.kind == RunKind::Final;
@@ -310,21 +433,38 @@ pub(super) async fn run(args: &RunArgs, shutdown: Shutdown) -> Result<ExitCode, 
     warn_missing_owner(plan.adapters.owner.is_some());
     plan.options.identity = adapters::store_identity(&plan.adapters)?;
     let state = SqliteState::open_exclusive(&args.state.state)?;
+    let mut mode = BlobMode::Shared;
     let opened = adapters::open(
         &plan.adapters,
         adapters::TargetUse::Migrate {
             state: &state,
-            definition: plan.options.identity.target_def_hash.as_deref(),
+            definition: plan.options.identity.target_def_hash.as_ref(),
+        },
+        |source| {
+            mode = blob_mode(
+                answer_blob_mode(&plan.answers),
+                BlobLocation::of(source),
+                adapters::target_blobs(source, &plan.adapters.target_path_map),
+            )?;
+            Ok(())
         },
     )
     .await?;
-    let blobs = BlobLocation::of(&opened.source);
-    plan.options.blob_mode = blob_mode(answer_blob_mode(&plan.answers), blobs);
-    let converter =
-        MappingConverter::new(plan.mapping, plan.answers, mapping_options(EDITION, blobs));
+    let Adapters {
+        source,
+        target,
+        reader,
+    } = opened;
+    let version = source.version();
+    plan.options.blob_mode = mode;
+    plan.options.source_version = version;
+    plan.options.notices = source.notices();
+    let mapping_options = source_options(&source, &plan.answers, &plan.adapters.target_path_map);
+    let converter = MappingConverter::new(plan.mapping, plan.answers, mapping_options);
     tracing::info!(
         state = %state.path().display(),
         source = %plan.adapters.source.display(),
+        source_version = version.as_str(),
         target = %plan.adapters.target.display(),
         categories = %plan.options.categories,
         blob_mode = ?plan.options.blob_mode,
@@ -332,18 +472,18 @@ pub(super) async fn run(args: &RunArgs, shutdown: Shutdown) -> Result<ExitCode, 
         concurrency = plan.options.tuning.concurrency,
         "run"
     );
-    let target = opened.target.clone();
-    let result = Orchestrator::new(
-        opened.source,
-        opened.target,
-        opened.reader,
-        Arc::new(state),
-        Arc::new(converter),
-        plan.options,
+    let migration = Migration {
+        target: target.clone(),
+        reader,
+        state: Arc::new(state),
+        converter: Arc::new(converter),
+        options: plan.options,
         shutdown,
-    )
-    .run()
-    .await;
+    };
+    let result = match source {
+        OpenedSource::V015(source) => migration.run(source).await,
+        OpenedSource::V016(source) => migration.run(source).await,
+    };
     let owned = apply_target_owner(target.as_ref(), plan.adapters.owner).await;
     let summary = result?;
     owned?;
@@ -360,9 +500,18 @@ pub(super) async fn run(args: &RunArgs, shutdown: Shutdown) -> Result<ExitCode, 
     }
     std::io::stdout().lock().write_all(&header)?;
     if is_final && summary.succeeded() {
-        match write_final_report(&args.state.state, &summary, &header, target.as_ref()).await {
+        match write_final_report(
+            &args.state.state,
+            &summary,
+            &header,
+            target.as_ref(),
+            version,
+        )
+        .await
+        {
             Ok(true) => println!(
-                "\n{CUTOVER_CHECKLIST}\nThe final report is in {}.",
+                "\n{}\nThe final report is in {}.",
+                cutover_checklist(version),
                 args.state.state.join(FINAL_REPORT_FILE).display()
             ),
             Ok(false) => {}
@@ -371,7 +520,7 @@ pub(super) async fn run(args: &RunArgs, shutdown: Shutdown) -> Result<ExitCode, 
                     error = %err,
                     "the final run completed, but {FINAL_REPORT_FILE} could not be written; list the outstanding rows with stalwart-migrate report"
                 );
-                println!("\n{CUTOVER_CHECKLIST}");
+                println!("\n{}", cutover_checklist(version));
             }
         }
     }
@@ -387,6 +536,7 @@ pub(super) async fn verify(
     let config = AdapterConfig {
         source: args.source.source.clone(),
         target: args.target.clone(),
+        legacy: LegacySource::new(&args.legacy, &answers),
         path_map: args.source.path_map(),
         target_path_map: PathMap::new(args.target_path_map.clone()),
         fdb_txn_bytes: args.tuning.fdb_txn_bytes,
@@ -401,12 +551,19 @@ pub(super) async fn verify(
         })?,
         None => answer_categories(&answers)?,
     };
-    let opened = adapters::open(&config, adapters::TargetUse::Verify).await?;
-    let converter = MappingConverter::new(
-        load_mapping()?,
-        answers,
-        mapping_options(EDITION, BlobLocation::of(&opened.source)),
-    );
+    let mut mode = None;
+    let opened = adapters::open(&config, adapters::TargetUse::Verify, |source| {
+        mode = blob_mode(
+            answer_blob_mode(&answers),
+            BlobLocation::of(source),
+            adapters::target_blobs(source, &config.target_path_map),
+        )
+        .ok();
+        Ok(())
+    })
+    .await?;
+    let mapping_options = source_options(&opened.source, &answers, &config.target_path_map);
+    let converter = MappingConverter::new(load_mapping()?, answers, mapping_options);
     let scope = if args.full {
         VerifyScope::Full
     } else {
@@ -419,24 +576,29 @@ pub(super) async fn verify(
         ?scope,
         "verify"
     );
-    let summary = crate::orchestrator::verify(
-        opened.source,
-        opened.reader,
-        Arc::new(state),
-        Arc::new(converter),
-        VerifyOptions {
-            scope,
-            min_sample: MIN_SAMPLE_ACCOUNTS,
-            categories,
-            globals: GlobalCheck::Shared,
-            tuning: args.tuning.tuning(),
-            retry: args.tuning.retry(),
-            progress_interval: (args.progress_interval > 0)
-                .then(|| Duration::from_secs(args.progress_interval)),
-        },
-        shutdown,
-    )
-    .await?;
+    let options = VerifyOptions {
+        scope,
+        min_sample: MIN_SAMPLE_ACCOUNTS,
+        categories,
+        globals: GlobalCheck::Shared,
+        tuning: args.tuning.tuning(),
+        retry: args.tuning.retry(),
+        progress_interval: (args.progress_interval > 0)
+            .then(|| Duration::from_secs(args.progress_interval)),
+        blob_store: mode.map(|mode| match mode {
+            BlobMode::Shared => VerifiedBlobStore::Shared,
+            BlobMode::Copy => VerifiedBlobStore::V1,
+        }),
+    };
+    let (reader, state, converter) = (opened.reader, Arc::new(state), Arc::new(converter));
+    let summary = match opened.source {
+        OpenedSource::V015(source) => {
+            Box::pin(compare(source, reader, state, converter, options, shutdown)).await?
+        }
+        OpenedSource::V016(source) => {
+            Box::pin(compare(source, reader, state, converter, options, shutdown)).await?
+        }
+    };
     println!(
         "verify: {} accounts checked, {} mismatches, {} not explained by earlier reports ({})",
         summary.accounts_checked, summary.mismatches, summary.unexplained, summary.status
@@ -507,6 +669,7 @@ pub async fn check_state_location(command: &Command) -> Result<(), CommandError>
     if let Command::Rollback(args) = command
         && let Some(dir) = &args.forward_state
     {
+        refuse_v015_rollback(dir).await?;
         adapters::refuse_forward_state_overlap(&args.state.state, dir)?;
         if let Some(forward_source) = SqliteState::open_read_only(dir)?
             .meta(MetaKey::SourceStore)
@@ -530,7 +693,7 @@ pub async fn check_state_location(command: &Command) -> Result<(), CommandError>
             )?;
             adapters::refuse_state_in_blob_stores(
                 &args.state.state,
-                BlobOwner::V016,
+                BlobOwner::Source(&LegacySource::new(&args.legacy, &Answers::default())),
                 &args.source.source,
                 &path_map,
                 None,
@@ -549,7 +712,7 @@ pub async fn check_state_location(command: &Command) -> Result<(), CommandError>
             )?;
             adapters::refuse_state_in_blob_stores(
                 &args.state.state,
-                BlobOwner::V016,
+                BlobOwner::Source(&LegacySource::new(&args.legacy, &Answers::default())),
                 &args.source.source,
                 &path_map,
                 Some(&target_map),
@@ -568,7 +731,7 @@ pub async fn check_state_location(command: &Command) -> Result<(), CommandError>
             )?;
             adapters::refuse_state_in_blob_stores(
                 &args.state.state,
-                BlobOwner::V016,
+                BlobOwner::Source(&LegacySource::new(&args.legacy, &Answers::default())),
                 &args.source.source,
                 &path_map,
                 Some(&target_map),
@@ -625,6 +788,7 @@ pub(super) async fn rollback(
     let config = AdapterConfig {
         source: args.source.source.clone(),
         target: args.target.clone(),
+        legacy: LegacySource::default(),
         path_map: args.source.path_map(),
         target_path_map: PathMap::default(),
         fdb_txn_bytes: args.tuning.fdb_txn_bytes,
@@ -636,12 +800,20 @@ pub(super) async fn rollback(
             .meta(MetaKey::SourceDefHash)
             .await?
     {
-        if identity.target_def_hash.as_deref() == Some(forward.as_str()) {
+        if identity
+            .target_def_hash
+            .as_ref()
+            .is_some_and(|definition| definition.matches(&forward))
+        {
             return Err(usage(
                 "the rollback target is the v0.16 store the migration read from; rollback writes into a new, empty store only",
             ));
         }
-        if identity.source_def_hash.as_deref() == Some(forward.as_str()) {
+        if identity
+            .source_def_hash
+            .as_ref()
+            .is_some_and(|definition| definition.matches(&forward))
+        {
             return Err(usage(
                 "the rollback source is the v0.16 store the migration read from; rollback reads the migrated v1 store",
             ));
@@ -650,18 +822,21 @@ pub(super) async fn rollback(
     let state = SqliteState::open_exclusive(&args.state.state)?;
     let source =
         adapters::open_rollback_source(&config.source, &config.path_map, &config.target).await?;
+    if migrated_from_v015(&source).await? {
+        return Err(usage(MIGRATED_FROM_V015));
+    }
     let converter = MappingConverter::reverse(
         mapping,
         answers,
-        mapping_options(EDITION, BlobLocation::DataStore),
+        mapping_options(EDITION, BlobQuestion::NotAsked),
         forward,
     );
-    let options = rollback_options(args, identity.clone(), shared_deletes);
+    let mut options = rollback_options(args, identity.clone(), shared_deletes);
     let settings = rollback_settings(&source, &converter, &options).await?;
     let spam_model = SpamModelRollback::of(args);
     spam_model.refuse_unless_decided(&settings)?;
     let claim =
-        claim_rollback_target(&state, &config.target, identity.target_def_hash.as_deref()).await?;
+        claim_rollback_target(&state, &config.target, identity.target_def_hash.as_ref()).await?;
     let opened = adapters::open_rollback(source, &config.target, shared_deletes, claim).await?;
     let plan = opened
         .target
@@ -669,6 +844,13 @@ pub(super) async fn rollback(
         .await
         .map_err(|err| CommandError::Adapter(err.to_string().into_boxed_str()))?;
     print_shared_plan(&plan, shared_deletes, spam_model);
+    if plan
+        .overwrites
+        .iter()
+        .any(|overwrite| overwrite.service == SharedService::BlobStore)
+    {
+        options.spam_model_keys = SpamModelKeys::SharedWithSource;
+    }
     println!("Note: {NOT_ROLLED_BACK}.");
     tracing::info!(
         state = %state.path().display(),
@@ -695,6 +877,31 @@ pub(super) async fn rollback(
     owned?;
     print_run(&summary, RunCommand::Rollback);
     Ok(ExitCode::from(summary_exit_code(&summary)))
+}
+
+async fn migrated_from_v015(source: &V1Source) -> Result<bool, CommandError> {
+    let first = u64::from(*V015_ROLE_IDS.start());
+    let found = source
+        .registry_page(ROLE_OBJECT, Some(first - 1), 1)
+        .await
+        .map_err(|err| CommandError::Adapter(err.to_string().into_boxed_str()))?;
+    Ok(found
+        .records
+        .iter()
+        .map(|record| &record.key)
+        .chain(&found.unreadable)
+        .filter_map(|key| key.id.id())
+        .any(|id| id <= u64::from(*V015_ROLE_IDS.end())))
+}
+
+async fn refuse_v015_rollback(forward_state: &Path) -> Result<(), CommandError> {
+    let version = SqliteState::open_read_only(forward_state)?
+        .meta(MetaKey::SourceVersion)
+        .await?;
+    match version.as_deref().and_then(SourceVersion::parse) {
+        Some(SourceVersion::V015) => Err(usage(NO_V015_ROLLBACK)),
+        _ => Ok(()),
+    }
 }
 
 fn rollback_options(
@@ -774,10 +981,10 @@ impl SpamModelRollback {
 async fn claim_rollback_target(
     state: &SqliteState,
     target: &Path,
-    definition: Option<&str>,
+    definition: Option<&DefinitionHash>,
 ) -> Result<TargetClaim, CommandError> {
     match state.meta(MetaKey::TargetDefHash).await? {
-        Some(recorded) if Some(recorded.as_str()) == definition => {
+        Some(recorded) if definition.is_some_and(|definition| definition.matches(&recorded)) => {
             return adapters::recorded_claim(state).await;
         }
         Some(_) => {
@@ -791,7 +998,7 @@ async fn claim_rollback_target(
     let claim = adapters::new_claim(state).await?;
     if let Some(definition) = definition {
         state
-            .set_meta(MetaKey::TargetDefHash, definition.into())
+            .set_meta(MetaKey::TargetDefHash, definition.as_str().into())
             .await?;
     }
     Ok(claim)
@@ -953,7 +1160,9 @@ enum Confirm {
 impl Confirm {
     const fn prompt(self) -> &'static str {
         match self {
-            Confirm::FinalRun => "The final run requires every v0.16 node to be stopped.",
+            Confirm::FinalRun => {
+                "The final run requires every node of the source server to be stopped."
+            }
             Confirm::Rollback => "The rollback requires every v1 node to be stopped.",
         }
     }
@@ -1005,6 +1214,72 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    // Blobs are copied only when every one of them goes to a store the source does not use.
+    #[test]
+    fn blobs_are_copied_only_into_another_store() {
+        let mode = |answered, blobs, target| blob_mode(answered, blobs, target).ok();
+        for target in [
+            TargetBlobs::SameStore,
+            TargetBlobs::OtherStore,
+            TargetBlobs::Mixed,
+            TargetBlobs::Nested,
+        ] {
+            for answered in [None, Some(BlobMode::Shared)] {
+                assert_eq!(
+                    mode(answered, BlobLocation::External, target),
+                    (target == TargetBlobs::SameStore).then_some(BlobMode::Shared)
+                );
+            }
+            for answered in [None, Some(BlobMode::Shared), Some(BlobMode::Copy)] {
+                assert_eq!(
+                    mode(answered, BlobLocation::DataStore, target),
+                    Some(BlobMode::Copy)
+                );
+            }
+        }
+        let copied = |target| mode(Some(BlobMode::Copy), BlobLocation::External, target);
+        assert_eq!(copied(TargetBlobs::OtherStore), Some(BlobMode::Copy));
+        assert_eq!(copied(TargetBlobs::SameStore), Some(BlobMode::Shared));
+        assert_eq!(copied(TargetBlobs::Mixed), None);
+        assert_eq!(copied(TargetBlobs::Nested), None);
+    }
+
+    // Only an answer that says copy copies the blobs, as in 1.1.0; one without a mode reuses them
+    #[test]
+    fn an_edited_blob_answer_without_a_mode_reuses_the_blobs() {
+        for (edited, expected) in [
+            ("[global.blob_store]\n", BlobMode::Shared),
+            ("[global.blob_store]\nmode = \"reuse\"\n", BlobMode::Shared),
+            ("[global.blob_store]\nmode = \"copy\"\n", BlobMode::Copy),
+        ] {
+            let answers = Answers::parse(&format!("version = 1\n{edited}")).expect("answers");
+            assert_eq!(answer_blob_mode(&answers), Some(expected), "{edited}");
+        }
+    }
+
+    // The blob store question is asked only where blobs can be copied, or when a plan already answers it.
+    #[test]
+    fn blob_question_follows_the_target() {
+        let asked = |blobs, target, answered| {
+            BlobQuestion::of(blobs, target, answered) == BlobQuestion::Asked
+        };
+        for target in [
+            TargetBlobs::SameStore,
+            TargetBlobs::OtherStore,
+            TargetBlobs::Mixed,
+            TargetBlobs::Nested,
+        ] {
+            assert_eq!(
+                asked(BlobLocation::External, target, None),
+                target == TargetBlobs::OtherStore
+            );
+            for answered in [BlobMode::Copy, BlobMode::Shared] {
+                assert!(asked(BlobLocation::External, target, Some(answered)));
+                assert!(!asked(BlobLocation::DataStore, target, Some(answered)));
+            }
+        }
+    }
 
     // Rollback accepts --allow-mass-removal and --verify-full like a final run, and defaults to the guarded sample.
     #[test]
@@ -1080,7 +1355,7 @@ mod tests {
             source_hash: state::ContentHash::of(b"source"),
             target_hash: None,
             stored_hash: stored.map(state::ContentHash::of),
-            source_json: br#"{"name":"a.org"}"#.to_vec(),
+            source_json: br#"{"name":"a.org"}"#.as_slice().into(),
             status,
         };
         {

@@ -23,6 +23,7 @@ use registry::schema::{
     prelude::{ObjectType, Permission, ResourceKind},
     structs::MailingList,
 };
+use scheduling::registry::PrincipalReferences;
 use std::{future::Future, sync::Arc};
 use store::roaring::RoaringBitmap;
 use trc::AddContext;
@@ -57,8 +58,8 @@ impl PrincipalGet for Server {
         mut request: GetRequest<Principal>,
         access_token: &AccessToken,
     ) -> trc::Result<GetResponse<Principal>> {
-        let can_query_accounts = access_token.has_permission(Permission::SysAccountQuery);
-        let allow_directory_query = self.core.groupware.allow_directory_query || can_query_accounts;
+        let allow_directory_query = self.core.groupware.allow_directory_query
+            || access_token.has_permission(Permission::SysAccountQuery);
         let (ids, not_found_ids) = request.unwrap_ids(self.core.jmap.get_max_objects)?;
         let properties = request.unwrap_properties(&[
             PrincipalProperty::Id,
@@ -111,6 +112,7 @@ impl PrincipalGet for Server {
         let has_availability_permission =
             access_token.has_permission(Permission::JmapPrincipalGetAvailability);
         let mut accounts = AccountObjects::default();
+        let mut references = PrincipalReferences::new(access_token);
         let mut response = GetResponse {
             account_id: request.account_id.into(),
             state: State::Initial.into(),
@@ -135,7 +137,10 @@ impl PrincipalGet for Server {
                     continue;
                 }
             };
-            if !allow_directory_query && !access_token.has_account_access(document_id) {
+            if !allow_directory_query
+                && !access_token.has_account_access(document_id)
+                && !references.contains(self, document_id).await?
+            {
                 response.push_not_found(id);
                 continue;
             }
@@ -205,7 +210,7 @@ impl PrincipalGet for Server {
                                     Key::Borrowed("mayGetAvailability"),
                                     Value::Bool(
                                         has_availability_permission
-                                            && (can_query_accounts
+                                            && (access_token.may_query_any_account()
                                                 || principal.is_same_tenant(access_token)),
                                     ),
                                 ),

@@ -6,17 +6,18 @@
 
 mod fake;
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 
+use bytes::Bytes;
 use fake::{
     FakeConverter, FakeReader, FakeSource, FakeTarget, Fault, FaultOp, Rec, SCHEMA_VERSION, email,
-    identity, mailbox, queued_message, sieve,
+    file, identity, mailbox, queued_message, sieve,
 };
 use migrate::{
     orchestrator::{
-        AfterFinal, BlobMode, ErrorPolicy, GlobalCheck, MIN_SAMPLE_ACCOUNTS, Orchestrator,
-        RetryPolicy, RunError, RunKind, RunOptions, RunSummary, StoreIdentity, Tuning,
-        VerifyOptions, VerifyScope, verify,
+        AfterFinal, BlobMode, DefinitionHash, ErrorPolicy, GlobalCheck, MIN_SAMPLE_ACCOUNTS,
+        Orchestrator, RetryPolicy, RunDirection, RunError, RunKind, RunOptions, RunSummary,
+        SourceVersion, StoreIdentity, Tuning, VerifyOptions, VerifyScope, verify,
     },
     shutdown::Shutdown,
 };
@@ -770,7 +771,7 @@ async fn target_identity_is_checked() {
 
     let mut identity = options(RunKind::Incremental);
     identity.identity = StoreIdentity {
-        source_def_hash: Some("a".into()),
+        source_def_hash: Some(DefinitionHash::of("a".into())),
         target_def_hash: None,
         source_store: None,
     };
@@ -785,7 +786,7 @@ async fn target_identity_is_checked() {
     )
     .await
     .expect("run");
-    identity.identity.source_def_hash = Some("b".into());
+    identity.identity.source_def_hash = Some(DefinitionHash::of("b".into()));
     let summary = run_with(
         &source,
         &fresh_target,
@@ -848,6 +849,9 @@ async fn verify_reports_missing_documents() {
     let source = FakeSource::new();
     let target = FakeTarget::new();
     seed(&source, 2);
+    for byte in 0..7 {
+        source.put_blob(BlobHash([byte; 32]), BODY);
+    }
     run(&source, &target, dir.path()).await;
     target
         .world
@@ -867,6 +871,7 @@ async fn verify_reports_missing_documents() {
         tuning: options(RunKind::Incremental).tuning,
         retry: RetryPolicy::default(),
         progress_interval: None,
+        blob_store: None,
     };
     let state = Arc::new(state(dir.path()));
     let summary = verify(
@@ -904,6 +909,7 @@ fn verify_options(globals: GlobalCheck, categories: CategorySet) -> VerifyOption
         tuning: options(RunKind::Incremental).tuning,
         retry: RetryPolicy::default(),
         progress_interval: None,
+        blob_store: None,
     }
 }
 
@@ -1612,7 +1618,7 @@ async fn write_slots_bound_the_account_split() {
     let source = FakeSource::new();
     let target = FakeTarget::new();
     large_account(&source, 1, 10..50);
-    delay_email_chunks(&target, 1, 10..50, Duration::from_millis(5));
+    delay_email_chunks(&target, 1, 10..50, Duration::from_millis(50));
     run(&source, &target, dir.path()).await;
     let peak = target
         .peak_in_flight
@@ -1780,31 +1786,40 @@ impl StressRng {
     }
 }
 
-async fn run_once(
+fn run_once(
     source: &Arc<FakeSource>,
     target: &Arc<FakeTarget>,
     dir: &Path,
     options: RunOptions,
 ) -> String {
-    let state = Arc::new(SqliteState::open(dir).expect("open state"));
-    let orchestrator = Orchestrator::new(
-        source.clone(),
-        target.clone(),
-        FakeReader::new(target, source),
-        state,
-        Arc::new(FakeConverter),
-        options,
-        Shutdown::default(),
-    );
-    tokio::select! {
-        result = orchestrator.run() => format!("{:?}", result.map(|summary| summary.status)),
-        _ = target.crashed.notified() => "crashed".into(),
-    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let outcome = runtime.block_on(async {
+        let state = Arc::new(SqliteState::open(dir).expect("open state"));
+        let orchestrator = Orchestrator::new(
+            source.clone(),
+            target.clone(),
+            FakeReader::new(target, source),
+            state,
+            Arc::new(FakeConverter),
+            options,
+            Shutdown::default(),
+        );
+        tokio::select! {
+            result = orchestrator.run() => format!("{:?}", result.map(|summary| summary.status)),
+            _ = target.crashed.notified() => "crashed".into(),
+        }
+    });
+    drop(runtime);
+    outcome
 }
 
 // Random tunings, delays, faults, crashes and source changes over several runs: every email is written once and the target converges (STRESS_SEEDS overrides the seed count).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn parallel_slots_survive_random_faults() {
+#[test]
+fn parallel_slots_survive_random_faults() {
     let seeds: u64 = std::env::var("STRESS_SEEDS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -1861,7 +1876,7 @@ async fn parallel_slots_survive_random_faults() {
             let commits = target.world.lock().expect("lock").upserts;
             *target.crash_after_commits.lock().expect("lock") =
                 (rng.below(2) == 0).then(|| commits + 1 + rng.below(25));
-            let outcome = run_once(&source, &target, dir.path(), opts.clone()).await;
+            let outcome = run_once(&source, &target, dir.path(), opts.clone());
             log.push(outcome);
             for account in 1..=accounts {
                 let slot = &mut next_id[(account - 1) as usize];
@@ -1883,7 +1898,7 @@ async fn parallel_slots_survive_random_faults() {
         target.upsert_delays.lock().expect("lock").clear();
         *target.crash_after_commits.lock().expect("lock") = None;
         for _ in 0..2 {
-            log.push(run_once(&source, &target, dir.path(), opts.clone()).await);
+            log.push(run_once(&source, &target, dir.path(), opts.clone()));
         }
         let duplicates = target.duplicates();
         let equal = source.snapshot() == target.snapshot();
@@ -1906,10 +1921,16 @@ async fn parallel_slots_survive_random_faults() {
                     }
                 }
             }
-            let reports = state(dir.path())
-                .reports(ReportFilter::default())
-                .await
-                .expect("reports");
+            let reports = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(async {
+                    state(dir.path())
+                        .reports(ReportFilter::default())
+                        .await
+                        .expect("reports")
+                });
             for row in reports.iter().filter(|row| row.severity == Severity::Error) {
                 eprintln!("report: {row:?}");
             }
@@ -2468,5 +2489,872 @@ async fn changes_in_lower_change_groups_are_applied() {
             );
             assert_synced(&source, &target);
         }
+    }
+}
+
+const MISREAD: [u8; 2] = [3, 5];
+
+fn seed_unmarked(source: &FakeSource, target: &FakeTarget) {
+    seed(source, 2);
+    for byte in 0..=10 {
+        source.put_blob(BlobHash([byte; 32]), b"message body");
+    }
+    source.world.lock().expect("lock").misread_blobs =
+        Some(MISREAD.map(|byte| BlobHash([byte; 32])).into());
+    target.world.lock().expect("lock").shared_blobs = true;
+}
+
+// Earlier runs only record the blobs v1 would misread, and the final run rewrites exactly those
+#[tokio::test]
+async fn misread_blobs_are_rewritten_by_the_final_run_only() {
+    for version in [SourceVersion::V015, SourceVersion::V016] {
+        rewrite_misread(version).await;
+    }
+}
+
+async fn rewrite_misread(version: SourceVersion) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed_unmarked(&source, &target);
+    let run_kind = async |kind| {
+        let mut options = options(kind);
+        options.source_version = version;
+        run_with(&source, &target, dir.path(), options, Shutdown::default())
+            .await
+            .expect("run")
+    };
+    let adopted = 2;
+    let expected = MISREAD.map(|byte| BlobHash([byte; 32]));
+
+    run_kind(RunKind::Incremental).await;
+    {
+        let world = target.world.lock().expect("lock");
+        assert!(world.replaced_blobs.is_empty(), "{version:?}");
+        assert_eq!(world.blob_puts, 0, "{version:?}");
+        assert_eq!(
+            (world.adopted_scripts, world.restored_scripts),
+            (adopted, 0),
+            "{version:?}"
+        );
+    }
+    let recorded = state(dir.path()).blobs(None, 100).await.expect("blobs");
+    assert_eq!(recorded, expected, "{version:?}");
+
+    run_kind(RunKind::Final).await;
+    let mut world = target.world.lock().expect("lock");
+    world.replaced_blobs.sort_unstable();
+    assert_eq!(world.replaced_blobs, expected, "{version:?}");
+    assert_eq!(world.restored_scripts, adopted, "{version:?}");
+}
+
+// The final run restores shared scripts even when every account counts as unchanged and nothing is sampled
+#[tokio::test]
+async fn unchanged_accounts_have_their_shared_scripts_checked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed_unmarked(&source, &target);
+    source.world.lock().expect("lock").misread_blobs = None;
+    run(&source, &target, dir.path()).await;
+    let mut last = options(RunKind::Final);
+    last.final_verify = VerifyScope::Sample { percent: 0 };
+    let summary = run_with(&source, &target, dir.path(), last, Shutdown::default())
+        .await
+        .expect("final run");
+    assert_eq!(summary.stats.accounts_delta, 0);
+    let world = target.world.lock().expect("lock");
+    assert_eq!((world.adopted_scripts, world.restored_scripts), (2, 2));
+}
+
+// The final run checks the scripts of many accounts at once, and no more of them than there are blob slots
+#[tokio::test]
+async fn shared_scripts_are_checked_concurrently() {
+    const ACCOUNTS: u32 = 40;
+    const SLOTS: usize = 4;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed_unmarked(&source, &target);
+    seed(&source, ACCOUNTS);
+    let mut last = options(RunKind::Final);
+    last.tuning.blob_concurrency = SLOTS;
+    run_with(&source, &target, dir.path(), last, Shutdown::default())
+        .await
+        .expect("final run");
+    let restored = target.world.lock().expect("lock").restored_scripts;
+    let peak = target
+        .peak_restores
+        .load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!((restored, peak), (ACCOUNTS as usize, SLOTS));
+}
+
+// A blob that cannot be decoded costs only the objects that use it, is an outstanding error for the final run, and is copied once it can be read
+#[tokio::test]
+async fn undecodable_blobs_are_reported_per_object() {
+    for mode in [BlobMode::Copy, BlobMode::Shared] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = FakeSource::new();
+        let target = FakeTarget::new();
+        seed_unmarked(&source, &target);
+        let bad = BlobHash([4; 32]);
+        source
+            .world
+            .lock()
+            .expect("lock")
+            .unreadable_blobs
+            .insert(bad);
+        let run_kind = async |kind| {
+            let mut options = options(kind);
+            options.blob_mode = mode;
+            run_with(&source, &target, dir.path(), options, Shutdown::default())
+                .await
+                .expect("run")
+        };
+        let summary = run_kind(RunKind::Incremental).await;
+        assert_eq!(
+            (summary.stats.accounts_failed, summary.stats.errors),
+            (0, 2),
+            "{mode:?}"
+        );
+        let mut missing = source.snapshot();
+        for records in missing.values_mut() {
+            records.remove(&(Collection::Email, 4));
+        }
+        assert_eq!(missing, target.snapshot(), "{mode:?}");
+        let reports = state(dir.path())
+            .reports(ReportFilter::default())
+            .await
+            .expect("reports");
+        assert_eq!(
+            reports
+                .iter()
+                .filter(|row| row.severity == Severity::Error
+                    && row
+                        .message
+                        .contains("cannot be decoded in the source (bad blob)"))
+                .count(),
+            2,
+            "{mode:?}"
+        );
+
+        let summary = run_kind(RunKind::Final).await;
+        assert!(!summary.succeeded(), "{mode:?}");
+        source.world.lock().expect("lock").unreadable_blobs.clear();
+        for account in 1..=2 {
+            source.put(account, email(4, 0, 5, &["$flagged"]));
+        }
+        let summary = run_kind(RunKind::Final).await;
+        assert!(summary.succeeded(), "{mode:?}: {summary:?}");
+        assert_eq!(source.snapshot(), target.snapshot(), "{mode:?}");
+    }
+}
+
+const DAMAGED: BlobHash = BlobHash([4; 32]);
+const BODY: &[u8] = b"message body";
+
+fn damage(source: &FakeSource, hash: BlobHash, answers: usize) {
+    source
+        .world
+        .lock()
+        .expect("lock")
+        .damaged_blobs
+        .insert(hash, answers);
+}
+
+async fn damaged_rows(dir: &Path) -> Vec<(Severity, Option<u64>)> {
+    state(dir)
+        .damaged_reports()
+        .await
+        .expect("rows")
+        .into_iter()
+        .map(|row| (row.severity, row.object_id))
+        .collect()
+}
+
+// One bad answer is read again before anything is written, and the blob still gets on the rewrite list
+#[tokio::test]
+async fn one_bad_answer_leaves_no_trace() {
+    for mode in [BlobMode::Copy, BlobMode::Shared] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = FakeSource::new();
+        let target = FakeTarget::new();
+        seed_unmarked(&source, &target);
+        target.world.lock().expect("lock").shared_blobs = mode == BlobMode::Shared;
+        for hash in [DAMAGED, BlobHash([MISREAD[0]; 32]), BlobHash([200; 32])] {
+            damage(&source, hash, 1);
+        }
+        let mut options = options(RunKind::Incremental);
+        options.blob_mode = mode;
+        let summary = run_with(&source, &target, dir.path(), options, Shutdown::default())
+            .await
+            .expect("run");
+        assert!(summary.succeeded(), "{mode:?}: {summary:?}");
+        assert_synced(&source, &target);
+        assert!(damaged_rows(dir.path()).await.is_empty(), "{mode:?}");
+        {
+            let world = target.world.lock().expect("lock");
+            assert!(world.damaged_puts.is_empty(), "{mode:?}");
+            assert!(
+                world
+                    .bodies
+                    .values()
+                    .all(|body| body == BODY || body == &b"keep;stop;"[..]),
+                "{mode:?}"
+            );
+        }
+        let recorded = state(dir.path()).blobs(None, 100).await.expect("blobs");
+        let expected = match mode {
+            BlobMode::Shared => MISREAD.map(|byte| BlobHash([byte; 32])).to_vec(),
+            BlobMode::Copy => Vec::new(),
+        };
+        assert_eq!(recorded, expected, "{mode:?}");
+    }
+}
+
+// A message whose blob stays damaged is migrated with a warning, read again by every run, and written again once the content is right
+#[tokio::test]
+async fn damaged_messages_are_repaired_by_a_later_run() {
+    for mode in [BlobMode::Copy, BlobMode::Shared] {
+        for last in [RunKind::Incremental, RunKind::Final] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let source = FakeSource::new();
+            let target = FakeTarget::new();
+            seed_unmarked(&source, &target);
+            target.world.lock().expect("lock").shared_blobs = mode == BlobMode::Shared;
+            damage(&source, DAMAGED, usize::MAX);
+            let run_kind = async |kind| {
+                let mut options = options(kind);
+                options.blob_mode = mode;
+                run_with(&source, &target, dir.path(), options, Shutdown::default())
+                    .await
+                    .expect("run")
+            };
+            let body = |account| {
+                target.world.lock().expect("lock").bodies[&(Collection::Email, account, 4)].clone()
+            };
+            let warned = vec![(Severity::Warning, Some(4)); 2];
+            for _ in 0..2 {
+                let summary = run_kind(RunKind::Incremental).await;
+                assert!(summary.succeeded(), "{mode:?}: {summary:?}");
+                assert_synced(&source, &target);
+                assert_eq!(damaged_rows(dir.path()).await, warned, "{mode:?}");
+                assert_eq!(body(1), &b"error page"[..], "{mode:?}");
+            }
+            damage(&source, DAMAGED, 0);
+            let summary = run_kind(last).await;
+            assert!(summary.succeeded(), "{mode:?}: {summary:?}");
+            assert!(damaged_rows(dir.path()).await.is_empty(), "{mode:?}");
+            for account in 1..=2 {
+                assert_eq!(body(account), BODY, "{mode:?}");
+            }
+            assert_synced(&source, &target);
+            let reads = source.world.lock().expect("lock").blob_reads;
+            if last == RunKind::Incremental {
+                run_kind(RunKind::Incremental).await;
+                assert_eq!(
+                    source.world.lock().expect("lock").blob_reads,
+                    reads,
+                    "{mode:?}: an unchanged run read blobs"
+                );
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlobFault {
+    WrongContent,
+    Unreadable,
+    Missing,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Migration {
+    mode: BlobMode,
+    direction: RunDirection,
+    errors: ErrorPolicy,
+}
+
+const FAULTY_STEPS: u8 = 3;
+const KINDS: [(Collection, u8); 3] = [
+    (Collection::Email, 60),
+    (Collection::SieveScript, 70),
+    (Collection::FileNode, 80),
+];
+
+fn object_with_blob(collection: Collection, id: u8) -> Rec {
+    let blob = BlobHash([id; 32]);
+    match collection {
+        Collection::Email => match email(id.into(), 0, u32::from(id) + 1, &["$seen"]) {
+            Rec::Email(mut record) => {
+                record.blob_hash = blob;
+                Rec::Email(record)
+            }
+            other => other,
+        },
+        Collection::SieveScript => match sieve(id.into(), &format!("script{id}")) {
+            Rec::Sieve(mut record) => {
+                record.blob_hash = blob;
+                Rec::Sieve(record)
+            }
+            other => other,
+        },
+        _ => match file(id.into(), None) {
+            Rec::FileNode(mut record) => {
+                if let Some(file) = &mut record.file {
+                    file.blob_hash = blob;
+                }
+                Rec::FileNode(record)
+            }
+            other => other,
+        },
+    }
+}
+
+fn set_fault(source: &FakeSource, shared: Option<&FakeTarget>, id: u8, fault: Option<BlobFault>) {
+    let hash = BlobHash([id; 32]);
+    if let Some(target) = shared {
+        let mut world = target.world.lock().expect("lock");
+        match fault {
+            Some(BlobFault::Missing) => drop(world.lost_blobs.insert(hash)),
+            _ => drop(world.lost_blobs.remove(&hash)),
+        }
+    }
+    let mut world = source.world.lock().expect("lock");
+    world.damaged_blobs.remove(&hash);
+    world.unreadable_blobs.remove(&hash);
+    world.blobs.insert(hash, Bytes::from_static(BODY));
+    match fault {
+        Some(BlobFault::WrongContent) => drop(world.damaged_blobs.insert(hash, usize::MAX)),
+        Some(BlobFault::Unreadable) => drop(world.unreadable_blobs.insert(hash)),
+        Some(BlobFault::Missing) => drop(world.blobs.remove(&hash)),
+        None => {}
+    }
+}
+
+type ReportedObject = (Option<u32>, Option<Box<str>>, Option<u64>);
+
+async fn unaccounted_objects(source: &FakeSource, target: &FakeTarget, dir: &Path) -> Vec<String> {
+    let rows: BTreeSet<ReportedObject> = state(dir)
+        .damaged_reports()
+        .await
+        .expect("rows")
+        .into_iter()
+        .map(|row| (row.account_id, row.object, row.object_id))
+        .collect();
+    let (wanted, stored) = (source.snapshot(), target.snapshot());
+    let world = target.world.lock().expect("lock");
+    let mut unaccounted = Vec::new();
+    for (account_id, objects) in &wanted {
+        for ((collection, document_id), record) in objects {
+            let key = (*collection, *account_id, *document_id);
+            let is_blob_object = KINDS.iter().any(|(kind, first)| {
+                kind == collection
+                    && (u32::from(*first)..u32::from(*first + FAULTY_STEPS)).contains(document_id)
+            });
+            let correct = stored
+                .get(account_id)
+                .and_then(|objects| objects.get(&(*collection, *document_id)))
+                == Some(record)
+                && (!is_blob_object || world.bodies.get(&key).is_some_and(|body| body == BODY));
+            let row = (
+                Some(*account_id),
+                Some(Box::from(collection.as_str())),
+                Some(u64::from(*document_id)),
+            );
+            if !correct && !rows.contains(&row) {
+                unaccounted.push(format!("{key:?} correct={correct}"));
+            }
+        }
+    }
+    unaccounted
+}
+
+async fn migrate_with_faults(
+    migration: Migration,
+    scope: VerifyScope,
+    fault: BlobFault,
+    faulty: [bool; 3],
+) {
+    let name = format!("{migration:?} {scope:?} {fault:?} {faulty:?}");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed_unmarked(&source, &target);
+    target.world.lock().expect("lock").shared_blobs = migration.mode == BlobMode::Shared;
+    let run_step = async |kind, errors| {
+        let mut options = options(kind);
+        options.blob_mode = migration.mode;
+        options.direction = migration.direction;
+        options.errors = errors;
+        options.after_final = AfterFinal::Force;
+        options.final_verify = scope;
+        run_with(&source, &target, dir.path(), options, Shutdown::default())
+            .await
+            .expect("run")
+    };
+    let shared = (migration.mode == BlobMode::Shared).then_some(&*target);
+    for (step, is_faulty) in (0..FAULTY_STEPS).zip(faulty) {
+        let unseen = if shared.is_some() && fault == BlobFault::Missing && is_faulty {
+            unreported_copies(&target, dir.path(), step).await
+        } else {
+            BTreeSet::new()
+        };
+        for (collection, first) in KINDS {
+            for previous in first..first + step {
+                set_fault(&source, shared, previous, is_faulty.then_some(fault));
+            }
+            set_fault(&source, shared, first + step, is_faulty.then_some(fault));
+            for account_id in 1..=2 {
+                source.put(account_id, object_with_blob(collection, first + step));
+            }
+        }
+        let is_last = step + 1 == FAULTY_STEPS;
+        let kind = if is_last || migration.direction == RunDirection::Rollback {
+            RunKind::Final
+        } else {
+            RunKind::Incremental
+        };
+        let errors = if is_last {
+            migration.errors
+        } else {
+            ErrorPolicy::Refuse
+        };
+        let summary = run_step(kind, errors).await;
+        let unaccounted = unaccounted_objects(&source, &target, dir.path()).await;
+        assert!(
+            unaccounted.is_empty(),
+            "{name} step {step}: {unaccounted:?}"
+        );
+        if kind == RunKind::Final {
+            let damage = damaged_rows(dir.path()).await.len();
+            let is_accepted = (damage == 0 || errors == ErrorPolicy::Allow) && unseen.is_empty();
+            assert_eq!(
+                summary.succeeded(),
+                is_accepted,
+                "{name} step {step}: {summary:?}"
+            );
+            if let Some(verified) = &summary.verify
+                && !unseen.is_empty()
+            {
+                let named: BTreeSet<ReportedObject> = state(dir.path())
+                    .reports(ReportFilter {
+                        run_id: Some(verified.run_id),
+                        severity: Some(Severity::Verify),
+                        ..Default::default()
+                    })
+                    .await
+                    .expect("rows")
+                    .into_iter()
+                    .filter(|row| row.message.contains("blob"))
+                    .map(|row| (row.account_id, row.object, row.object_id))
+                    .collect();
+                assert_eq!(named, unseen, "{name} step {step}");
+            }
+            let is_done = state(dir.path())
+                .meta(MetaKey::FinalDone)
+                .await
+                .expect("meta")
+                .is_some();
+            if is_last || damage == 0 {
+                assert_eq!(is_done, is_accepted, "{name} step {step}");
+            }
+        }
+    }
+    for (_, first) in KINDS {
+        for id in first..first + FAULTY_STEPS {
+            set_fault(&source, shared, id, None);
+        }
+    }
+    let summary = run_step(RunKind::Final, ErrorPolicy::Refuse).await;
+    assert!(summary.succeeded(), "{name}: {summary:?}");
+    assert!(damaged_rows(dir.path()).await.is_empty(), "{name}");
+    let unaccounted = unaccounted_objects(&source, &target, dir.path()).await;
+    assert!(unaccounted.is_empty(), "{name}: {unaccounted:?}");
+}
+
+async fn unreported_copies(target: &FakeTarget, dir: &Path, step: u8) -> BTreeSet<ReportedObject> {
+    let rows: BTreeSet<ReportedObject> = state(dir)
+        .damaged_reports()
+        .await
+        .expect("rows")
+        .into_iter()
+        .map(|row| (row.account_id, row.object, row.object_id))
+        .collect();
+    let stored = target.snapshot();
+    let mut unseen = BTreeSet::new();
+    for (collection, first) in [KINDS[0], KINDS[2]] {
+        for id in first..first + step {
+            for account_id in 1..=2 {
+                let object = (
+                    Some(account_id),
+                    Some(Box::from(collection.as_str())),
+                    Some(u64::from(id)),
+                );
+                let copied = stored
+                    .get(&account_id)
+                    .is_some_and(|objects| objects.contains_key(&(collection, u32::from(id))));
+                if copied && !rows.contains(&object) {
+                    unseen.insert(object);
+                }
+            }
+        }
+    }
+    unseen
+}
+
+async fn every_object_is_accounted_for(
+    mode: BlobMode,
+    direction: RunDirection,
+    scope: VerifyScope,
+) {
+    let mut cases = Vec::new();
+    for errors in [ErrorPolicy::Refuse, ErrorPolicy::Allow] {
+        let migration = Migration {
+            mode,
+            direction,
+            errors,
+        };
+        for fault in [
+            BlobFault::WrongContent,
+            BlobFault::Unreadable,
+            BlobFault::Missing,
+        ] {
+            for faulty in [
+                [true, false, false],
+                [false, true, false],
+                [false, false, true],
+                [true, false, true],
+                [true, true, true],
+            ] {
+                cases.push(migrate_with_faults(migration, scope, fault, faulty));
+            }
+        }
+    }
+    futures::future::join_all(cases).await;
+}
+
+// After every run each object is correct in the target or recorded, whichever run the fault hits, and a clean repeat repairs all of them
+#[tokio::test]
+async fn faults_in_a_copied_store_never_lose_an_object() {
+    every_object_is_accounted_for(BlobMode::Copy, RunDirection::Migration, VerifyScope::Full).await;
+}
+
+// The same for a shared blob store
+#[tokio::test]
+async fn faults_in_a_shared_store_never_lose_an_object() {
+    every_object_is_accounted_for(BlobMode::Shared, RunDirection::Migration, VerifyScope::Full)
+        .await;
+}
+
+// The same for a shared blob store with the default sample, which checks only that blobs exist, and covers every account of a small server
+#[tokio::test]
+async fn faults_in_a_shared_store_never_lose_an_object_with_the_default_sample() {
+    every_object_is_accounted_for(
+        BlobMode::Shared,
+        RunDirection::Migration,
+        RunOptions::new(RunKind::Final, Edition::Enterprise).final_verify,
+    )
+    .await;
+}
+
+// The same for a rollback
+#[tokio::test]
+async fn faults_in_a_rollback_never_lose_an_object() {
+    every_object_is_accounted_for(BlobMode::Copy, RunDirection::Rollback, VerifyScope::Full).await;
+}
+
+// The record of a damaged blob goes away with its message
+#[tokio::test]
+async fn deleted_messages_lose_their_damage_record() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed_unmarked(&source, &target);
+    damage(&source, DAMAGED, usize::MAX);
+    run(&source, &target, dir.path()).await;
+    source.delete(1, Collection::Email, 4);
+    run(&source, &target, dir.path()).await;
+    let rows = state(dir.path()).damaged_reports().await.expect("rows");
+    let accounts: Vec<_> = rows.iter().map(|row| row.account_id).collect();
+    assert_eq!(accounts, [Some(2)]);
+}
+
+// A damaged script is never written, and the script is copied once its content is right
+#[tokio::test]
+async fn damaged_scripts_are_not_written() {
+    for mode in [BlobMode::Copy, BlobMode::Shared] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = FakeSource::new();
+        let target = FakeTarget::new();
+        seed_unmarked(&source, &target);
+        target.world.lock().expect("lock").shared_blobs = mode == BlobMode::Shared;
+        damage(&source, BlobHash([200; 32]), usize::MAX);
+        let run_kind = async |kind| {
+            let mut options = options(kind);
+            options.blob_mode = mode;
+            run_with(&source, &target, dir.path(), options, Shutdown::default())
+                .await
+                .expect("run")
+        };
+        assert!(!run_kind(RunKind::Incremental).await.succeeded());
+        assert!(!run_kind(RunKind::Final).await.succeeded());
+        assert!(
+            !target
+                .world
+                .lock()
+                .expect("lock")
+                .bodies
+                .keys()
+                .any(|(collection, ..)| *collection == Collection::SieveScript),
+            "{mode:?}"
+        );
+        damage(&source, BlobHash([200; 32]), 0);
+        let summary = run_kind(RunKind::Final).await;
+        assert!(summary.succeeded(), "{mode:?}: {summary:?}");
+        assert_synced(&source, &target);
+    }
+}
+
+// Rollback never writes a damaged blob, fails, and names it in every run
+#[tokio::test]
+async fn rollback_never_writes_damaged_blobs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed(&source, 2);
+    for byte in 0..=10 {
+        source.put_blob(BlobHash([byte; 32]), BODY);
+    }
+    damage(&source, DAMAGED, usize::MAX);
+    for _ in 0..2 {
+        let mut options = options(RunKind::Final);
+        options.blob_mode = BlobMode::Copy;
+        options.direction = RunDirection::Rollback;
+        let summary = run_with(&source, &target, dir.path(), options, Shutdown::default())
+            .await
+            .expect("rollback");
+        assert!(!summary.succeeded());
+        assert_eq!(
+            damaged_rows(dir.path()).await,
+            vec![(Severity::Error, Some(4)); 2]
+        );
+        let world = target.world.lock().expect("lock");
+        assert!(world.damaged_puts.is_empty());
+        assert!(!world.blob_data.contains_key(&DAMAGED));
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Broken {
+    Damaged,
+    Undecodable,
+    TooLarge,
+    Missing,
+}
+
+// A recorded blob that cannot be rewritten stops the final run while a migrated object needs it, and stays untouched
+#[tokio::test]
+async fn recorded_blobs_in_an_unexpected_state_stop_the_final_run() {
+    let hash = BlobHash([MISREAD[0]; 32]);
+    for (broken, linked, stops) in [
+        (Broken::Damaged, true, true),
+        (Broken::Damaged, false, false),
+        (Broken::Undecodable, true, true),
+        (Broken::TooLarge, true, true),
+        (Broken::Missing, true, true),
+        (Broken::Missing, false, false),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = FakeSource::new();
+        let target = FakeTarget::new();
+        seed_unmarked(&source, &target);
+        run(&source, &target, dir.path()).await;
+        {
+            let mut source = source.world.lock().expect("lock");
+            let mut target = target.world.lock().expect("lock");
+            match broken {
+                Broken::Damaged => drop(source.damaged_blobs.insert(hash, usize::MAX)),
+                Broken::Undecodable => drop(source.unreadable_blobs.insert(hash)),
+                Broken::TooLarge => drop(target.large_blobs.insert(hash)),
+                Broken::Missing => drop(source.blobs.remove(&hash)),
+            }
+            if !linked {
+                target.unlinked_blobs.insert(hash);
+            }
+        }
+        let last = async || {
+            run_with(
+                &source,
+                &target,
+                dir.path(),
+                options(RunKind::Final),
+                Shutdown::default(),
+            )
+            .await
+            .expect("final run")
+        };
+        let summary = last().await;
+        assert_eq!(
+            summary.succeeded(),
+            !stops,
+            "{broken:?} {linked}: {summary:?}"
+        );
+        assert!(
+            !target
+                .world
+                .lock()
+                .expect("lock")
+                .replaced_blobs
+                .contains(&hash),
+            "{broken:?}"
+        );
+        if !stops {
+            continue;
+        }
+        {
+            let mut source = source.world.lock().expect("lock");
+            source.damaged_blobs.clear();
+            source.unreadable_blobs.clear();
+            source.blobs.insert(hash, Bytes::from_static(BODY));
+            target.world.lock().expect("lock").large_blobs.clear();
+        }
+        let summary = last().await;
+        assert!(summary.succeeded(), "{broken:?}: {summary:?}");
+        assert!(
+            target
+                .world
+                .lock()
+                .expect("lock")
+                .replaced_blobs
+                .contains(&hash),
+            "{broken:?}"
+        );
+    }
+}
+
+// A message larger than the blob budget is read once from a shared store that has to be checked
+#[tokio::test]
+async fn large_shared_blobs_are_read_once() {
+    const BODY: usize = 20 << 20;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    sized_emails(&source, 1, 0..2, BODY as u32);
+    for byte in 0..2u8 {
+        source.put_blob(
+            BlobHash([byte; 32]),
+            Box::leak(vec![byte; BODY].into_boxed_slice()),
+        );
+    }
+    source.world.lock().expect("lock").misread_blobs = Some(Default::default());
+    target.world.lock().expect("lock").shared_blobs = true;
+    run(&source, &target, dir.path()).await;
+    assert_eq!(source.world.lock().expect("lock").blob_reads, 2);
+    assert_eq!(
+        target.peak_cached.load(std::sync::atomic::Ordering::SeqCst),
+        BODY as u64,
+        "the body was not passed on, or two were held at once"
+    );
+}
+
+// No run looks for blobs to rewrite when the source marks every blob
+#[tokio::test]
+async fn marked_blob_stores_are_left_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed_unmarked(&source, &target);
+    source.world.lock().expect("lock").misread_blobs = None;
+
+    run_with(
+        &source,
+        &target,
+        dir.path(),
+        options(RunKind::Final),
+        Shutdown::default(),
+    )
+    .await
+    .expect("final run");
+    {
+        let world = target.world.lock().expect("lock");
+        assert!(world.replaced_blobs.is_empty());
+        assert_eq!((world.adopted_scripts, world.restored_scripts), (2, 2));
+    }
+    let recorded = state(dir.path()).blobs(None, 100).await.expect("blobs");
+    assert!(recorded.is_empty());
+}
+
+// A source upgraded in place between two runs is refused
+#[tokio::test]
+async fn source_version_cannot_change_between_runs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed(&source, 1);
+    let mut first = options(RunKind::Incremental);
+    first.source_version = SourceVersion::V015;
+    run_with(&source, &target, dir.path(), first, Shutdown::default())
+        .await
+        .expect("first run");
+
+    let summary = run_with(
+        &source,
+        &target,
+        dir.path(),
+        options(RunKind::Incremental),
+        Shutdown::default(),
+    )
+    .await
+    .expect("run");
+    let error = summary.error.expect("changed version").to_string();
+    assert!(
+        error.contains("started from a v0.15 store but the source is now a v0.16 store"),
+        "{error}"
+    );
+}
+
+// A repeated rollback writes the messages and scripts again that the last verification found wrong in the target, a few or a whole mailbox.
+#[tokio::test]
+async fn repeated_rollbacks_rewrite_mismatched_objects() {
+    for messages in [10, 250] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = FakeSource::new();
+        let target = FakeTarget::new();
+        seed(&source, 2);
+        for id in 10..messages {
+            source.put(1, email(id, id % 2, id + 1, &["$seen"]));
+        }
+        for byte in 0..=10 {
+            source.put_blob(BlobHash([byte; 32]), BODY);
+        }
+        let rollback = async |after_final| {
+            let mut options = options(RunKind::Final);
+            options.blob_mode = BlobMode::Copy;
+            options.direction = RunDirection::Rollback;
+            options.after_final = after_final;
+            run_with(&source, &target, dir.path(), options, Shutdown::default())
+                .await
+                .expect("rollback")
+        };
+        assert!(rollback(AfterFinal::Refuse).await.succeeded());
+        assert_synced(&source, &target);
+        {
+            let mut world = target.world.lock().expect("lock");
+            let account = world.accounts.get_mut(&1).expect("account");
+            for id in 0..messages {
+                account.typed.insert(
+                    (Collection::Email, id),
+                    email(id, id % 2, id + 1, &["$wrong"]),
+                );
+            }
+            account
+                .typed
+                .insert((Collection::SieveScript, 3), sieve(3, "wrong"));
+        }
+        assert!(!rollback(AfterFinal::Force).await.succeeded());
+        assert!(rollback(AfterFinal::Force).await.succeeded());
+        assert_synced(&source, &target);
     }
 }

@@ -27,7 +27,8 @@ use registry::{
 };
 use serde_json::{Value, json};
 use store::{
-    BlobStore, Deserialize, IterateParams, LogKey, Serialize, Store, Subspace, ValueKey,
+    BlobStore, Deserialize, IterateParams, LogKey, Serialize, SerializeInfallible, Store, Subspace,
+    ValueKey,
     write::{
         AnyClass, Archive, ArchiveBytes, Archiver, BatchBuilder, BlobLink, BlobOp, QueueClass,
         RegistryClass, ValueClass, key::SystemKind, serialize::RawValue,
@@ -552,6 +553,22 @@ pub async fn remove_target_claim(store: &Store) {
         .write_batch(&mut batch)
         .await
         .expect("remove target claim");
+}
+
+pub async fn set_config_version(store: &Store, version: Option<u32>) {
+    let class = ValueClass::Any(AnyClass {
+        subspace: Subspace::System,
+        key: vec![SystemKind::ConfigVersion as u8],
+    });
+    let mut batch = BatchBuilder::new();
+    match version {
+        Some(version) => batch.set(class, version.serialize()),
+        None => batch.clear(class),
+    };
+    store
+        .write_batch(&mut batch)
+        .await
+        .expect("set the configuration version");
 }
 
 pub async fn remove_registry_object(store: &Store, object: &str, id: u64) {

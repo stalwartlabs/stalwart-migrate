@@ -1,11 +1,15 @@
 mod ai;
 mod auth;
+mod branding;
 mod encryption;
 mod misc;
 mod permissions;
 mod routing;
 
-pub(crate) use misc::report_strings;
+pub(crate) use misc::{convert_disabled_domain, disabled_domains, report_strings};
+pub(crate) use permissions::{
+    AUTHENTICATION_OBJECT, DISABLED, ENABLED, PERMISSION_ENUM, RoleKind, is_tenant_level,
+};
 mod stores;
 
 use serde_json::{Map, Value};
@@ -89,6 +93,7 @@ transforms! {
     SearchFieldsFilter => "search_fields_filter", Property, always: false, reverse: true, triggers: ["indexEmailFields", "indexCalendarFields", "indexContactFields"];
     ExpressionRemovedVars => "expression_removed_vars", Property, always: false, reverse: false, triggers: [];
     WebuiBundle => "webui_bundle", Property, always: false, reverse: false, triggers: [];
+    AppUrlPrefix => "app_url_prefix", Property, always: false, reverse: false, triggers: [];
     SpamTag => "spam_tag", Value, always: false, reverse: false, triggers: [];
     EncryptionAtRest => "encryption_at_rest", Group, always: false, reverse: true, triggers: ["encryptionAtRest"];
     EmailEncryptOnAppend => "email_encrypt_on_append", Property, always: false, reverse: false, triggers: [];
@@ -98,6 +103,8 @@ transforms! {
     FdbCluster => "fdb_cluster", Group, always: true, reverse: true, triggers: ["cluster"];
     RelayAuth => "relay_auth", Group, always: true, reverse: true, triggers: ["auth"];
     NetcupApiKey => "netcup_api_key", Group, always: false, reverse: false, triggers: [];
+    AlertChannel => "alert_channel", Group, always: false, reverse: true, triggers: ["channel"];
+    BrandLogo => "brand_logo", Group, always: false, reverse: true, triggers: ["branding"];
 }
 
 impl Transform {
@@ -177,6 +184,14 @@ impl Transform {
             (Transform::RelayAuth, Direction::Forward) => routing::relay_auth_forward(w, src, out),
             (Transform::RelayAuth, Direction::Reverse) => routing::relay_auth_reverse(w, src, out),
             (Transform::NetcupApiKey, Direction::Forward) => routing::netcup_api_key(w, src, out),
+            (Transform::AlertChannel, Direction::Forward) => {
+                branding::alert_channel_forward(src, out)
+            }
+            (Transform::AlertChannel, Direction::Reverse) => {
+                branding::alert_channel_reverse(w, src, out)
+            }
+            (Transform::BrandLogo, Direction::Forward) => branding::brand_logo_forward(w, src, out),
+            (Transform::BrandLogo, Direction::Reverse) => branding::brand_logo_reverse(w, src, out),
             _ => Flow::Keep,
         }
     }
@@ -201,6 +216,9 @@ impl Transform {
             }
             (Transform::WebuiBundle, Direction::Forward) => {
                 misc::webui_bundle(w, name, ty, value, out)
+            }
+            (Transform::AppUrlPrefix, Direction::Forward) => {
+                misc::app_url_prefix(w, name, ty, value, out)
             }
             (Transform::EmailEncryptOnAppend, Direction::Forward) => {
                 encryption::email_encrypt_on_append(w, name, ty, value, out)

@@ -185,6 +185,20 @@ impl BlobHash {
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
+
+    pub fn parse(hex: &str) -> Option<Self> {
+        blake3::Hash::from_hex(hex)
+            .ok()
+            .map(|hash| BlobHash(hash.into()))
+    }
+
+    pub fn of(content: &[u8]) -> Self {
+        BlobHash(blake3::hash(content).into())
+    }
+
+    pub fn matches(&self, content: &[u8]) -> bool {
+        Self::of(content) == *self
+    }
 }
 
 impl fmt::Display for BlobHash {

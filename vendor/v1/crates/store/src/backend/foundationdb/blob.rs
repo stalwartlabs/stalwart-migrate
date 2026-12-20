@@ -18,6 +18,9 @@ use std::{
 
 const BLOB_CHUNK_LEN: usize = std::mem::size_of::<u16>();
 
+const N_CHUNKS: usize = (1 << 5) - 1;
+pub(crate) const MAX_TRANSACTION_BLOB: usize = N_CHUNKS * MAX_VALUE_SIZE;
+
 impl FdbStore {
     fn blob_chunk_key(key: &[u8], chunk: u16) -> Vec<u8> {
         KeySerializer::new(key.len() + 1 + BLOB_CHUNK_LEN)
@@ -176,8 +179,6 @@ impl FdbStore {
     }
 
     pub(crate) async fn put_blob(&self, key: &[u8], data: &[u8]) -> trc::Result<()> {
-        const N_CHUNKS: usize = (1 << 5) - 1;
-
         let chunks = data.chunks(MAX_VALUE_SIZE).collect::<Vec<_>>();
         if chunks.len() > u16::MAX as usize + 1 {
             return Err(trc::StoreEvent::FoundationdbError

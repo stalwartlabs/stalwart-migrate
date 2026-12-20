@@ -48,6 +48,13 @@ pub(crate) struct TelemetryStores {
 }
 
 impl TelemetryConfig {
+    pub(crate) const fn disabled() -> Self {
+        TelemetryConfig {
+            spans: TelemetryLocation::Data,
+            metrics: TelemetryLocation::Data,
+        }
+    }
+
     pub(crate) async fn read(
         data: &Store,
         rewrite: impl Fn(DataStore) -> DataStore,

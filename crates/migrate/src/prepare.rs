@@ -12,21 +12,24 @@ use std::{
 };
 
 use mapping::{
-    Answer, Answers, Direction, Instance, Level, Mapping, Options, Outcome, Question, SourceObject,
+    Answer, Answers, DEFAULT_DOMAIN_FIELD, Direction, Instance, Level, Mapping, Options, Outcome,
+    PromptId, Question, SourceObject,
     prompts::{Choice, Field, FieldKind, Required},
 };
-use model::{CategorySet, RegistryEntries, RegistryKey, RegistryRecord, Source};
+use model::{CategorySet, Issue, RegistryEntries, RegistryKey, RegistryRecord, Source, Subject};
 use serde_json::Value;
+use source_v015::V015Source;
 
 use crate::{
-    commands::run::answer_categories,
+    commands::{legacy::default_domain, run::answer_categories},
     converter::{instance_id, listed_owners, object_key, outcome_problems},
-    orchestrator::{RetryPolicy, read_registry},
+    orchestrator::{RetryPolicy, SourceVersion, read_registry},
     terminal::EchoGuard,
 };
 
 pub const ANSWERS_FILE: &str = "answers.toml";
 pub const REPORT_FILE: &str = "prepare-report.txt";
+const NOT_A_DOMAIN: &str = "enter a domain name such as example.org";
 
 pub const OSS_BUILD_NOTICE: &str = "This build of stalwart-migrate writes a store that only a Stalwart server compiled from source without the enterprise feature can open. The official Stalwart binaries and Docker images, with or without an Enterprise license, refuse to start on it and are migrated with the standard build.";
 
@@ -77,15 +80,50 @@ impl Terminal for StdTerminal {
     }
 }
 
+pub enum Objects<'x> {
+    Listed(Vec<SourceObject>),
+    Converted(&'x V015Source),
+}
+
+impl Objects<'_> {
+    pub fn listed(&self) -> Option<usize> {
+        match self {
+            Objects::Listed(objects) => Some(objects.len()),
+            Objects::Converted(_) => None,
+        }
+    }
+
+    fn read(&self, answers: &Answers) -> model::Result<(Vec<SourceObject>, Vec<Issue>)> {
+        match self {
+            Objects::Listed(objects) => Ok((objects.clone(), Vec::new())),
+            Objects::Converted(source) => source
+                .records_with_default_domain(default_domain(answers))
+                .map(|(records, issues)| {
+                    (records.into_iter().map(source_object).collect(), issues)
+                }),
+        }
+    }
+}
+
+fn source_object(RegistryRecord { key, json }: RegistryRecord) -> SourceObject {
+    SourceObject {
+        key: object_key(&key),
+        value: json,
+    }
+}
+
 pub struct Prepare<'x> {
     pub mapping: &'x Mapping,
     pub options: Options,
-    pub objects: Vec<SourceObject>,
+    pub version: SourceVersion,
+    pub objects: Objects<'x>,
     pub unreadable: Vec<RegistryKey>,
 }
 
 #[derive(Debug)]
 pub struct Prepared {
+    pub version: SourceVersion,
+    pub issues: Vec<Issue>,
     pub outcome: Outcome,
     pub problems: Vec<Box<str>>,
     pub unreadable: Vec<RegistryKey>,
@@ -113,35 +151,54 @@ pub async fn source_objects<S: Source>(
         records,
         unreadable,
     } = read_registry(source, policy, limit).await?;
-    let objects = records
-        .into_iter()
-        .map(|RegistryRecord { key, json }| SourceObject {
-            key: object_key(&key),
-            value: json,
-        })
-        .collect();
+    let objects = records.into_iter().map(source_object).collect();
     Ok((objects, unreadable))
 }
 
 impl Prepare<'_> {
-    fn convert(&self, answers: &Answers) -> Outcome {
+    fn convert(&self, answers: &Answers) -> (Outcome, Vec<Issue>) {
+        let (objects, issues) = match self.objects.read(answers) {
+            Ok(read) => read,
+            Err(err) => {
+                tracing::error!(error = %err, "cannot convert the source objects");
+                return (
+                    Outcome {
+                        aborted: true,
+                        ..Outcome::default()
+                    },
+                    Vec::new(),
+                );
+            }
+        };
         let categories = answer_categories(answers).unwrap_or_else(|_| CategorySet::defaults());
         let owners = listed_owners(
-            self.objects
+            objects
                 .iter()
                 .map(|object| (&*object.key.object, instance_id(&object.key.instance))),
             categories,
         );
-        self.mapping
+        let outcome = self
+            .mapping
             .session(Direction::Forward, answers, self.options.clone())
             .with_owners(owners)
-            .convert_all(self.objects.clone())
+            .convert_all(objects);
+        (outcome, issues)
+    }
+
+    fn problems(&self, answers: &Answers, outcome: &Outcome) -> Vec<Box<str>> {
+        let mut problems = outcome_problems(self.mapping, answers, outcome);
+        if let Some(problem) = default_domain_problem(answers) {
+            problems.push(problem);
+        }
+        problems
     }
 
     pub fn validate(&self, answers: &Answers) -> Prepared {
-        let outcome = self.convert(answers);
-        let problems = outcome_problems(self.mapping, answers, &outcome);
+        let (outcome, issues) = self.convert(answers);
+        let problems = self.problems(answers, &outcome);
         Prepared {
+            version: self.version,
+            issues,
             outcome,
             problems,
             unreadable: self.unreadable.clone(),
@@ -159,13 +216,14 @@ impl Prepare<'_> {
         let mut section: Option<usize> = None;
         writeln!(
             terminal.output(),
-            "stalwart-migrate prepare: review how the v0.16 settings are converted to v1.\n\
-             Press Enter to accept the value in brackets."
+            "stalwart-migrate prepare: review how the {} data is converted to v1.\n\
+             Press Enter to accept the value in brackets.",
+            self.version.as_str()
         )?;
-        let outcome = loop {
-            let outcome = self.convert(answers);
+        let (outcome, issues) = loop {
+            let (outcome, issues) = self.convert(answers);
             let Some(question) = outcome.report.unanswered().next().cloned() else {
-                break outcome;
+                break (outcome, issues);
             };
             let prompt = catalogue.prompt(question.prompt);
             if section != Some(prompt.section) {
@@ -177,7 +235,7 @@ impl Prepare<'_> {
             let answer = self.ask(&question, terminal)?;
             answers.set(question.prompt, question.key.clone(), answer);
             answered += 1;
-            let again = self.convert(answers);
+            let (again, _) = self.convert(answers);
             if again
                 .report
                 .unanswered()
@@ -189,8 +247,10 @@ impl Prepare<'_> {
                 )));
             }
         };
-        let problems = outcome_problems(self.mapping, answers, &outcome);
+        let problems = self.problems(answers, &outcome);
         let prepared = Prepared {
+            version: self.version,
+            issues,
             outcome,
             problems,
             unreadable: self.unreadable.clone(),
@@ -217,7 +277,13 @@ impl Prepare<'_> {
         if let Some(key) = &question.key {
             write!(out, " ({key})")?;
         }
-        writeln!(out, "\n  v0.16: {}\n  v1:    {}", prompt.v016, prompt.v1)?;
+        writeln!(
+            out,
+            "\n  {}: {}\n  v1:    {}",
+            self.version.as_str(),
+            prompt.v016,
+            prompt.v1
+        )?;
         if let Some(recommendation) = &prompt.recommendation {
             writeln!(out, "  Recommended: {recommendation}")?;
         }
@@ -261,6 +327,12 @@ impl Prepare<'_> {
                     }
                 };
                 match parse_field(self.mapping, field, line.trim(), default.as_ref(), required) {
+                    Ok(Some(value))
+                        if question.prompt == PromptId::DefaultDomain
+                            && !value.as_str().is_some_and(V015Source::is_domain) =>
+                    {
+                        writeln!(terminal.output(), "  {NOT_A_DOMAIN}")?;
+                    }
                     Ok(Some(value)) => {
                         answer.set(&field.name, value);
                         break;
@@ -461,11 +533,24 @@ pub fn summary(prepared: &Prepared) -> String {
             let _ = writeln!(out, "  {key}");
         }
     }
-    if let Some(backend) = external_blob_store(outcome) {
+    if !prepared.issues.is_empty() {
         let _ = writeln!(
             out,
-            "With the spam_model category, run --final overwrites the spam classifier and trainer models under their fixed keys in the external {backend} blob store, after its verification passed. v0.16 uses the same keys and cannot read the v1 format; a later rollback into this blob store refuses to start unless it is told to write the v0.16 model back (--allow-shared-deletes) or to keep the v1 model (--keep-v1-spam-model)."
+            "{} accounts, credentials or other objects of the {} store are renamed, changed or dropped; {REPORT_FILE} lists them.",
+            prepared.issues.len(),
+            prepared.version.as_str()
         );
+    }
+    if let Some(backend) = external_blob_store(outcome) {
+        let _ = write!(
+            out,
+            "With the spam_model category, run --final overwrites the spam classifier and trainer models under their fixed keys in the external {backend} blob store, after its verification passed. {} uses the same keys and cannot read the v1 format; ",
+            prepared.version.as_str()
+        );
+        let _ = out.write_str(match prepared.version {
+            SourceVersion::V015 => "if v0.15 is started again, its spam classifier stays off until a new model is trained with /api/spam-filter/train/reset.\n",
+            SourceVersion::V016 => "a later rollback into this blob store refuses to start unless it is told to write the v0.16 model back (--allow-shared-deletes) or to keep the v1 model (--keep-v1-spam-model).\n",
+        });
     }
     if prepared.problems.is_empty() {
         let _ = writeln!(out, "Every question has an answer; run can start.");
@@ -478,6 +563,18 @@ pub fn summary(prepared: &Prepared) -> String {
     out
 }
 
+fn default_domain_problem(answers: &Answers) -> Option<Box<str>> {
+    let given = answers.get(PromptId::DefaultDomain, None)?;
+    default_domain(answers).is_none().then(|| {
+        format!(
+            "{}: {}: {NOT_A_DOMAIN}",
+            PromptId::DefaultDomain,
+            given.str(DEFAULT_DOMAIN_FIELD).unwrap_or_default()
+        )
+        .into_boxed_str()
+    })
+}
+
 pub fn report_text(prepared: &Prepared) -> String {
     let mut out = String::from("stalwart-migrate prepare report\n");
     out.push_str(&summary(prepared));
@@ -485,6 +582,23 @@ pub fn report_text(prepared: &Prepared) -> String {
         out.push_str("\nDropped objects:\n");
         for key in &prepared.outcome.dropped {
             let _ = writeln!(out, "  {key}");
+        }
+    }
+    if !prepared.issues.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nChanges made to the {} data:",
+            prepared.version.as_str()
+        );
+        for issue in &prepared.issues {
+            match &issue.subject {
+                Subject::Registry(key) => {
+                    let _ = writeln!(out, "  {key}: {}", issue.message);
+                }
+                _ => {
+                    let _ = writeln!(out, "  {}", issue.message);
+                }
+            }
         }
     }
     out.push_str("\nChanges:\n");

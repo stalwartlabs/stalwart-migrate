@@ -1,0 +1,51 @@
+{
+  "direction": "reverse",
+  "objects": [
+    {
+      "key": "x:Domain/b",
+      "value": {
+        "name": "example.org",
+        "branding": {
+          "logo": "https://example.org/logo.png",
+          "logoDark": null,
+          "accentColor": "#336699",
+          "links": {},
+          "hidePoweredBy": false
+        }
+      }
+    },
+    {
+      "key": "x:Tenant/b",
+      "value": {
+        "name": "acme",
+        "branding": {
+          "logo": "https://acme.example/logo.svg",
+          "displayName": "Acme"
+        }
+      }
+    },
+    {
+      "key": "x:Enterprise",
+      "value": {
+        "licenseKey": {
+          "@type": "None"
+        }
+      }
+    },
+    {
+      "key": "x:Branding",
+      "value": {
+        "logo": "https://example.org/server.png",
+        "displayName": "Example",
+        "logoDark": null
+      }
+    },
+    {
+      "key": "x:VideoProvider/b",
+      "value": {
+        "@type": "Jitsi",
+        "description": "jitsi"
+      }
+    }
+  ]
+}

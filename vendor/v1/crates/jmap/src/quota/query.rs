@@ -4,12 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{QUOTA_RESOURCE_TYPE, QUOTA_SCOPE, QUOTA_TYPES};
+use super::{QUOTA_RESOURCE_TYPE, QUOTA_SCOPE, quota_types};
 use crate::api::query::QueryResponseBuilder;
 use common::{Server, auth::AccessToken};
 use jmap_proto::{
     method::query::{Filter, QueryRequest, QueryResponse},
     object::quota::{Quota, QuotaComparator, QuotaFilter},
+    request::capability::CapabilityIds,
     types::state::State,
 };
 use std::future::Future;
@@ -26,6 +27,7 @@ pub trait QuotaQuery: Sync + Send {
         &self,
         request: QueryRequest<Quota>,
         access_token: &AccessToken,
+        using: CapabilityIds,
     ) -> impl Future<Output = trc::Result<QueryResponse>> + Send;
 }
 
@@ -34,13 +36,14 @@ impl QuotaQuery for Server {
         &self,
         mut request: QueryRequest<Quota>,
         _access_token: &AccessToken,
+        using: CapabilityIds,
     ) -> trc::Result<QueryResponse> {
         let account = self
             .account(request.account_id.document_id())
             .await
             .caused_by(trc::location!())?;
         let mut quota_ids = RoaringBitmap::new();
-        if account.disk_quota() > 0 {
+        if account.disk_quota() > 0 && quota_types(using).next().is_some() {
             quota_ids.insert(0);
         }
 
@@ -54,9 +57,8 @@ impl QuotaQuery for Server {
                         QuotaFilter::ResourceType(resource_type) => {
                             resource_type == QUOTA_RESOURCE_TYPE
                         }
-                        QuotaFilter::Type(typ) => {
-                            DataType::parse(&typ).is_some_and(|typ| QUOTA_TYPES.contains(&typ))
-                        }
+                        QuotaFilter::Type(typ) => DataType::parse(&typ)
+                            .is_some_and(|typ| quota_types(using).any(|t| t == typ)),
                         QuotaFilter::_T(unsupported) => {
                             return Err(trc::JmapEvent::UnsupportedFilter
                                 .into_err()

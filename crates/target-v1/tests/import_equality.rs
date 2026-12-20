@@ -142,7 +142,7 @@ async fn import_matches_stock_restore_ingest() {
 
     let hash = BlobHash(*blake3::hash(MESSAGE).as_bytes());
     target
-        .put_blob(&hash, Bytes::from_static(MESSAGE))
+        .put_blob(&hash, Bytes::from_static(MESSAGE), model::Seen::Unknown)
         .await
         .expect("blob");
     let received_at = now();

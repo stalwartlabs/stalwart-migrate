@@ -112,6 +112,12 @@ pub trait StateStore: Send + Sync + 'static {
         blobs: Vec<(BlobHash, u64)>,
     ) -> impl Future<Output = Result<()>> + Send;
 
+    fn blobs(
+        &self,
+        after: Option<BlobHash>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<BlobHash>>> + Send;
+
     fn global_cursor(&self, name: Box<str>)
     -> impl Future<Output = Result<Option<Vec<u8>>>> + Send;
 
@@ -160,6 +166,16 @@ pub trait StateStore: Send + Sync + 'static {
 
     fn reports(&self, filter: ReportFilter) -> impl Future<Output = Result<Vec<ReportRow>>> + Send;
 
+    fn damaged_reports(&self) -> impl Future<Output = Result<Vec<ReportRow>>> + Send;
+
+    fn renew_reports(
+        &self,
+        run_id: RunId,
+        rows: Vec<ReportRow>,
+    ) -> impl Future<Output = Result<ReportsAdded>> + Send;
+
+    fn delete_reports(&self, ids: Vec<i64>) -> impl Future<Output = Result<()>> + Send;
+
     fn report_counts(
         &self,
         run_id: Option<RunId>,
@@ -171,6 +187,8 @@ pub trait StateStore: Send + Sync + 'static {
         from: Option<FailedDocument>,
         limit: u32,
     ) -> impl Future<Output = Result<Vec<FailedDocument>>> + Send;
+
+    fn mismatched_documents(&self) -> impl Future<Output = Result<Vec<FailedDocument>>> + Send;
 
     fn account_errors(
         &self,

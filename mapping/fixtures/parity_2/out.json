@@ -287,6 +287,20 @@
     },
     {
       "change": "dropped",
+      "key": "x:CalendarScheduling",
+      "level": "warning",
+      "path": "emailTemplate",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:CalendarScheduling",
+      "level": "warning",
+      "path": "httpRsvpUrl",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
       "key": "x:DmarcReportSettings",
       "level": "warning",
       "path": "aggregateSubject",
@@ -507,6 +521,12 @@
     },
     {
       "change": "transformed",
+      "key": "x:Domain/d",
+      "level": "info",
+      "path": "logo"
+    },
+    {
+      "change": "transformed",
       "key": "x:DsnReportSettings",
       "level": "info",
       "path": "dkimSignDomain"
@@ -669,6 +689,12 @@
     },
     {
       "change": "transformed",
+      "key": "x:Tenant/d",
+      "level": "info",
+      "path": "logo"
+    },
+    {
+      "change": "transformed",
       "key": "x:TlsReportSettings",
       "level": "info",
       "path": "dkimSignDomain"
@@ -699,7 +725,9 @@
       "key": "x:Tenant/d",
       "source": "x:Tenant/d",
       "value": {
-        "logo": "s3",
+        "branding": {
+          "logo": "s3"
+        },
         "permissions": {
           "@type": "Inherit"
         },
@@ -720,6 +748,9 @@
           "a1": true
         },
         "allowScimProvisioning": true,
+        "branding": {
+          "logo": "s6"
+        },
         "createdAt": "2024-01-01T00:00:00Z",
         "description": "s5",
         "directoryId": null,
@@ -736,7 +767,6 @@
         },
         "dnsZoneFile": "s9",
         "enable": true,
-        "logo": "s6",
         "memberTenantId": null,
         "name": "s4",
         "subAddressing": {
@@ -925,6 +955,9 @@
       "key": "x:Alert/c",
       "source": "x:Alert/c",
       "value": {
+        "channel": {
+          "@type": "Disabled"
+        },
         "condition": {
           "else": "retry_num > 1",
           "match": {
@@ -933,9 +966,6 @@
               "then": "'a'"
             }
           }
-        },
-        "emailAlert": {
-          "@type": "Disabled"
         },
         "enable": false,
         "eventAlert": {
@@ -1183,10 +1213,8 @@
       "source": "x:CalendarScheduling",
       "value": {
         "autoAddInvitations": true,
-        "emailTemplate": "s2",
         "enable": true,
         "httpRsvpEnable": true,
-        "httpRsvpUrl": "https://x.example/v1/chat/completions",
         "maxRecipients": 5
       }
     },
@@ -1538,8 +1566,7 @@
         "licenseKey": {
           "@type": "Value",
           "secret": "s5"
-        },
-        "logo": null
+        }
       }
     },
     {

@@ -1,0 +1,43 @@
+{
+  "objects": [
+    {
+      "key": "x:Alert/b",
+      "value": {
+        "enable": true,
+        "condition": {
+          "match": {},
+          "else": "message_queue_size > 100"
+        },
+        "emailAlert": {
+          "@type": "Enabled",
+          "fromAddress": "alerts@example.org",
+          "fromName": null,
+          "to": {
+            "ops@example.org": true
+          },
+          "subject": "Queue",
+          "body": "size"
+        },
+        "eventAlert": {
+          "@type": "Disabled"
+        }
+      }
+    },
+    {
+      "key": "x:Alert/c",
+      "value": {
+        "enable": true,
+        "condition": {
+          "match": {},
+          "else": "message_queue_size > 100"
+        },
+        "emailAlert": {
+          "@type": "Disabled"
+        },
+        "eventAlert": {
+          "@type": "Disabled"
+        }
+      }
+    }
+  ]
+}

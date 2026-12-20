@@ -1,0 +1,73 @@
+{
+  "aborted": false,
+  "changes": [
+    {
+      "change": "dropped",
+      "key": "x:Branding",
+      "level": "warning",
+      "path": "",
+      "reason": "not part of the target schema"
+    },
+    {
+      "change": "dropped",
+      "key": "x:Domain/b",
+      "level": "warning",
+      "path": "branding/accentColor",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:Tenant/b",
+      "level": "warning",
+      "path": "branding/displayName",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:VideoProvider/b",
+      "level": "warning",
+      "path": "",
+      "reason": "not part of the target schema"
+    },
+    {
+      "change": "moved",
+      "key": "x:Branding",
+      "level": "info",
+      "path": "logoUrl"
+    }
+  ],
+  "deferred": [],
+  "dropped": [
+    "x:Branding",
+    "x:VideoProvider/b"
+  ],
+  "objects": [
+    {
+      "key": "x:Tenant/b",
+      "source": "x:Tenant/b",
+      "value": {
+        "logo": "https://acme.example/logo.svg",
+        "name": "acme"
+      }
+    },
+    {
+      "key": "x:Domain/b",
+      "source": "x:Domain/b",
+      "value": {
+        "logo": "https://example.org/logo.png",
+        "name": "example.org"
+      }
+    },
+    {
+      "key": "x:Enterprise",
+      "source": "x:Enterprise",
+      "value": {
+        "licenseKey": {
+          "@type": "None"
+        },
+        "logoUrl": "https://example.org/server.png"
+      }
+    }
+  ],
+  "questions": []
+}

@@ -5,7 +5,7 @@
  */
 
 use bytes::Bytes;
-use model::BlobHash;
+use model::{BlobHash, BlobMarkers, StoredBlob};
 use registry::{
     schema::{
         prelude::{Object, ObjectInner, ObjectType},
@@ -22,6 +22,9 @@ use types::id::Id;
 
 use super::{SourceConfig, error::trc_error};
 use crate::open::OpenError;
+
+const UNCOMPRESSED: u8 = 0x00;
+const LZ4_COMPRESSED: u8 = 0xa1;
 
 pub(super) async fn blob_store_config(data: &Store) -> trc::Result<Option<structs::BlobStore>> {
     let object = data
@@ -57,6 +60,17 @@ pub(super) fn rewrite_blob_store(
     }
 }
 
+pub(super) fn is_file_system(config: Option<&structs::BlobStore>) -> bool {
+    match config {
+        Some(structs::BlobStore::FileSystem(_)) => true,
+        Some(structs::BlobStore::Sharded(store)) => store
+            .stores
+            .iter()
+            .all(|shard| matches!(shard, structs::BlobStoreBase::FileSystem(_))),
+        _ => false,
+    }
+}
+
 pub(super) fn file_system_paths(config: Option<&structs::BlobStore>) -> impl Iterator<Item = &str> {
     let (single, shards) = match config {
         Some(structs::BlobStore::FileSystem(store)) => (Some(store.path.as_str()), None),
@@ -84,7 +98,7 @@ pub(super) async fn open_blob_store(
         structs::BlobStore::FileSystem(store) => {
             if !std::path::Path::new(&store.path).is_dir() {
                 return Err(OpenError(format!(
-                    "the v0.16 file system blob store {} does not exist",
+                    "the file system blob store {} does not exist",
                     store.path
                 )));
             }
@@ -121,21 +135,81 @@ pub(super) async fn open_blob_store(
                 _ => None,
             }) {
                 return Err(OpenError(format!(
-                    "the v0.16 file system blob store shard {missing} does not exist"
+                    "the file system blob store shard {missing} does not exist"
                 )));
             }
             store::backend::composite::sharded_blob::ShardedBlob::open(store).await
         }
-        _ => {
-            Err("this binary was not compiled with the configured v0.16 blob store backend".into())
-        }
+        _ => Err("this binary was not compiled with the configured blob store backend".into()),
     };
     result.map_err(OpenError)
 }
 
-pub(super) async fn read(blob: &BlobStore, hash: &BlobHash) -> model::Result<Option<Bytes>> {
-    blob.get_blob(hash.as_bytes(), 0..usize::MAX)
-        .await
-        .map(|data| data.map(Bytes::from))
-        .map_err(trc_error)
+pub(super) async fn read(
+    blob: &BlobStore,
+    hash: &BlobHash,
+    markers: BlobMarkers,
+) -> model::Result<Option<Bytes>> {
+    let key = hash.as_bytes();
+    let data = match markers {
+        BlobMarkers::Complete => blob.get_blob(key, 0..usize::MAX).await,
+        BlobMarkers::Partial => blob.get_raw_blob(key).await.and_then(|data| {
+            data.map(|data| {
+                if is_raw(hash, &data) {
+                    Ok(data)
+                } else {
+                    BlobStore::decode_blob(key, data)
+                }
+            })
+            .transpose()
+        }),
+    };
+    data.map(|data| match data {
+        Some(data) => Some(Bytes::from(data)),
+        None => is_raw(hash, &[]).then(Bytes::new),
+    })
+    .map_err(trc_error)
+}
+
+pub(super) async fn read_unmarked(
+    blob: &BlobStore,
+    hash: &BlobHash,
+) -> model::Result<Option<StoredBlob>> {
+    let key = hash.as_bytes();
+    let Some(data) = blob.get_raw_blob(key).await.map_err(trc_error)? else {
+        return Ok(None);
+    };
+    Ok(Some(match data.last().copied() {
+        Some(UNCOMPRESSED) => {
+            let content = data.strip_suffix(&[UNCOMPRESSED]).unwrap_or_default();
+            if hash.matches(content) {
+                StoredBlob::Readable(without_marker(data))
+            } else if is_raw(hash, &data) {
+                StoredBlob::Misread(data.into())
+            } else {
+                StoredBlob::Damaged(without_marker(data))
+            }
+        }
+        Some(LZ4_COMPRESSED) => match BlobStore::decompress_blob(key, &data) {
+            Ok(content) if hash.matches(&content) => StoredBlob::Readable(content.into()),
+            _ if is_raw(hash, &data) => StoredBlob::Misread(data.into()),
+            Ok(content) => StoredBlob::Damaged(content.into()),
+            Err(err) => return Err(trc_error(err)),
+        },
+        marker if is_raw(hash, &data) => match marker {
+            Some(0xa0 | 0xa2 | 0xb0..=0xb2) => StoredBlob::Misread(data.into()),
+            _ => StoredBlob::Readable(data.into()),
+        },
+        _ => StoredBlob::Damaged(data.into()),
+    }))
+}
+
+fn without_marker(data: Vec<u8>) -> Bytes {
+    let mut data = Bytes::from(data);
+    data.truncate(data.len().saturating_sub(1));
+    data
+}
+
+pub(super) fn is_raw(hash: &BlobHash, data: &[u8]) -> bool {
+    hash.matches(data)
 }

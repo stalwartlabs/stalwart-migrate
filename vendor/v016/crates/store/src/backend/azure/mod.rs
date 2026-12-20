@@ -96,16 +96,16 @@ impl AzureStore {
             };
 
             if let Some(e) = err {
-                return if matches!(
-                    e.kind(),
+                return match e.kind() {
                     ErrorKind::HttpResponse {
                         status: StatusCode::NotFound,
                         ..
-                    }
-                ) {
-                    Ok(None)
-                } else {
-                    Err(trc::StoreEvent::AzureError.reason(e))
+                    } => Ok(None),
+                    ErrorKind::HttpResponse {
+                        status: StatusCode::RequestedRangeNotSatisfiable,
+                        ..
+                    } if range.start == 0 && buf.is_empty() => Ok(Some(Vec::new())),
+                    _ => Err(trc::StoreEvent::AzureError.reason(e)),
                 };
             }
         }

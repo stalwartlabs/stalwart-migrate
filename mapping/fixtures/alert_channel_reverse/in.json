@@ -1,0 +1,61 @@
+{
+  "direction": "reverse",
+  "objects": [
+    {
+      "key": "x:Alert/b",
+      "value": {
+        "enable": true,
+        "condition": {
+          "match": {},
+          "else": "message_queue_size > 100"
+        },
+        "channel": {
+          "@type": "Email",
+          "fromAddress": "alerts@example.org",
+          "fromName": null,
+          "to": {
+            "ops@example.org": true
+          },
+          "subject": "Queue",
+          "body": "size"
+        },
+        "eventAlert": {
+          "@type": "Disabled"
+        }
+      }
+    },
+    {
+      "key": "x:Alert/c",
+      "value": {
+        "enable": true,
+        "condition": {
+          "match": {},
+          "else": "message_queue_size > 100"
+        },
+        "channel": {
+          "@type": "Disabled"
+        },
+        "eventAlert": {
+          "@type": "Disabled"
+        }
+      }
+    },
+    {
+      "key": "x:Alert/d",
+      "value": {
+        "enable": true,
+        "condition": {
+          "match": {},
+          "else": "message_queue_size > 100"
+        },
+        "channel": {
+          "@type": "Webhook",
+          "url": "https://hooks.example.org/a"
+        },
+        "eventAlert": {
+          "@type": "Disabled"
+        }
+      }
+    }
+  ]
+}

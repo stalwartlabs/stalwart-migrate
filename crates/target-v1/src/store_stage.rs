@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use common::DATABASE_SCHEMA_VERSION;
+use common::{DATABASE_SCHEMA_VERSION, manager::migrate::CONFIG_VERSION};
 use model::{Edition, TargetProbe};
+use source_v1::{ConfigState, config_state};
 use store::{
     IterateParams, SerializeInfallible, Store, Subspace,
     write::{AnyClass, AnyKey, BatchBuilder, ValueClass, key::SystemKind},
@@ -17,6 +18,7 @@ use crate::{
 };
 
 const MAX_KEY_PROBE: usize = 512;
+const OUTDATED_CONFIG: &str = "the target was written by stalwart-migrate 1.1.0 or earlier, for a Stalwart v1 version before v1.3; it was left as it is. When v1 already serves users from it, do not migrate again, because a new target would not have what v1 received since: upgrade Stalwart instead. When the migration is not finished, finish it with the version of the tool that started it and then upgrade Stalwart, or start again with a new --state directory and a new, empty target";
 
 #[cfg(feature = "enterprise")]
 const EDITION: Edition = Edition::Enterprise;
@@ -84,7 +86,19 @@ async fn has_rows(store: &Store, subspace: Subspace) -> model::Result<bool> {
 
 impl V1Target {
     pub(crate) async fn probe_opened_store(&self) -> model::Result<TargetProbe> {
-        probe(&self.store, |_| true).await
+        let probed = probe(&self.store, |_| true).await?;
+        if matches!(probed, TargetProbe::Initialized { .. }) {
+            match config_state(&self.store).await.map_err(trc_error)? {
+                ConfigState::Current => {}
+                ConfigState::Outdated => return Err(fatal(OUTDATED_CONFIG)),
+                ConfigState::Newer(version) => {
+                    return Err(fatal(format!(
+                        "the target holds configuration version {version}, this build writes {CONFIG_VERSION}; it was used by a newer Stalwart version"
+                    )));
+                }
+            }
+        }
+        Ok(probed)
     }
 
     pub(crate) async fn prepare(&self, edition: Edition) -> model::Result<()> {
@@ -113,6 +127,13 @@ impl V1Target {
                         key: vec![SystemKind::SchemaVersion as u8],
                     }),
                     DATABASE_SCHEMA_VERSION.serialize(),
+                );
+                batch.set(
+                    ValueClass::Any(AnyClass {
+                        subspace: Subspace::System,
+                        key: vec![SystemKind::ConfigVersion as u8],
+                    }),
+                    CONFIG_VERSION.serialize(),
                 );
                 self.add_claim(&mut batch);
                 self.store

@@ -16,11 +16,12 @@ use source_v1::spam_archive::{self, SpamBlob};
 use store::write::blob_codec::BlobOpts;
 
 use super::skipped;
-use crate::{error::trc_error, target::V1Target};
+use crate::{error::trc_error, failpoint::failpoint, target::V1Target};
 
 const SPAM_MODEL_ID: u64 = 0;
 const FINAL_STEP_ONLY: &str =
     "the spam model is written only by the final step, after verification passes";
+const TOO_LARGE: &str = "the v1 spam model is too large to replace the stored one in a single FoundationDB transaction; the stored model was left as it is and v1 cannot load it: delete it from the blob store so that v1 trains a new one";
 
 fn blob_backend(inner: Option<ObjectInner>) -> Option<&'static str> {
     match inner? {
@@ -112,18 +113,22 @@ impl V1Target {
             };
             match (encoded, backend) {
                 (Some(data), _) => {
-                    blob_store
-                        .delete_blob(blob.key())
+                    let opts = BlobOpts::compressed(server.core.blob.email.compression);
+                    let replaced = blob_store
+                        .replace_blob_at_once(blob.key(), &data, &opts)
                         .await
                         .map_err(trc_error)?;
-                    blob_store
-                        .put_blob(
-                            blob.key(),
-                            &data,
-                            &BlobOpts::compressed(server.core.blob.email.compression),
-                        )
-                        .await
-                        .map_err(trc_error)?;
+                    if !replaced {
+                        if backend.is_some() {
+                            issues.push(skipped(blob.as_str(), SPAM_MODEL_ID, TOO_LARGE));
+                            continue;
+                        }
+                        blob_store
+                            .replace_blob(blob.key(), &data, &opts)
+                            .await
+                            .map_err(trc_error)?;
+                    }
+                    failpoint!("spam.replaced", blob.as_str());
                     if let Some(backend) = backend {
                         issues.push(shared_change(blob, backend, SharedChange::Overwritten));
                     }

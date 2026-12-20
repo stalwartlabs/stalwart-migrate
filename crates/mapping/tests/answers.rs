@@ -65,7 +65,7 @@ fn tool_questions_follow_the_source() {
     assert!(!local.contains(&PromptId::BlobStore));
     assert!(!local.contains(&PromptId::Edition));
     let external = asked(Options {
-        external_blob_store: true,
+        ask_blob_store: true,
         ..Options::default()
     });
     assert!(external.contains(&PromptId::BlobStore));

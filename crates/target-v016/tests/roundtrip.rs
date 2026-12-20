@@ -10,9 +10,9 @@ use std::{path::Path, time::Duration};
 
 use common::manager::SPAM_TRAINER_KEY;
 use model::{
-    AccountPointers, ChangeLogRecord, Collection, Counters, Edition, LogCollection, LogEntry,
-    LogRange, RecordBatch, RegistryRecord, Severity, ShareNotificationRecord, Source, Target,
-    TargetProbe, WriteMode,
+    AccountPointers, ChangeLogRecord, Collection, Counters, Edition, FileNodeRecord, LogCollection,
+    LogEntry, LogRange, RecordBatch, RegistryRecord, Severity, ShareNotificationRecord, Source,
+    Target, TargetProbe, WriteMode,
 };
 use model::{SpamModelChange, SpamModelKind};
 use registry::schema::enums::CompressionAlgo;
@@ -154,7 +154,10 @@ async fn copy(source: &V016Source, snapshot: &Snapshot, target: &V016Target) {
                 .await
                 .expect("read blob")
                 .expect("blob present");
-            target.put_blob(&hash, data).await.expect("put blob");
+            target
+                .put_blob(&hash, data, model::Seen::Unknown)
+                .await
+                .expect("put blob");
         }
         let outcome = target
             .upsert(ACCOUNT, batch, WriteMode::Create)
@@ -273,6 +276,52 @@ async fn v016_store_round_trips() {
     };
     assert_eq!(changes.updated_items, [0]);
     assert_eq!(changes.updated_containers, [0]);
+}
+
+// v1 file names that look percent-encoded get another level of encoding, so v0.16 serves them as v1 did and the reader returns the v1 names.
+#[tokio::test(flavor = "multi_thread")]
+async fn file_names_round_trip() {
+    let source_dir = tempfile::tempdir().expect("tempdir");
+    testkit::seed(source_dir.path()).await;
+    let original = source(source_dir.path()).await;
+    let expected = snapshot(&original).await;
+    let target_dir = tempfile::tempdir().expect("tempdir");
+    let rollback = target(target_dir.path(), SharedDeletes::Forbid).await;
+    rollback.prepare_store(EDITION).await.expect("prepare");
+    copy(&original, &expected, &rollback).await;
+    let records: Vec<FileNodeRecord> = [
+        "My File.txt",
+        "100%.txt",
+        "a%20b",
+        "a b",
+        "a%2Fb",
+        "n\u{f6}te",
+    ]
+    .into_iter()
+    .zip(20..)
+    .map(|(name, document_id)| FileNodeRecord {
+        document_id,
+        name: name.into(),
+        ..Default::default()
+    })
+    .collect();
+    let outcome = rollback
+        .upsert(
+            ACCOUNT,
+            &RecordBatch::FileNode(records.clone()),
+            WriteMode::Create,
+        )
+        .await
+        .expect("upsert");
+    assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+    drop(rollback);
+    let page = source(&target_dir.path().join("data"))
+        .await
+        .scan(ACCOUNT, Collection::FileNode, Some(19), PAGE)
+        .await
+        .expect("scan");
+    assert!(page.issues.is_empty(), "{:?}", page.issues);
+    assert_eq!(page.batch, RecordBatch::FileNode(records));
 }
 
 // Reopening a finalized account removes the finalize rows above each copied log cursor and keeps every copied row; a second reopen with nothing above the cursors changes nothing.
@@ -405,6 +454,140 @@ async fn replace_and_update_are_idempotent() {
     drop(rollback);
     let copied = source(&target_dir.path().join("data")).await;
     let actual = snapshot(&copied).await;
+    assert_eq!(
+        without_sieve_blobs(actual.batches),
+        without_sieve_blobs(expected.batches)
+    );
+}
+
+async fn rolled_back(dir: &Path) -> (Snapshot, V016Target) {
+    testkit::seed(&dir.join("source")).await;
+    let original = source(&dir.join("source")).await;
+    let expected = snapshot(&original).await;
+    let rollback = target(dir, SharedDeletes::Forbid).await;
+    rollback.prepare_store(EDITION).await.expect("prepare");
+    copy(&original, &expected, &rollback).await;
+    (expected, rollback)
+}
+
+fn batch_of(snapshot: &Snapshot, collection: Collection) -> RecordBatch {
+    snapshot
+        .batches
+        .iter()
+        .find(|batch| batch.collection() == collection)
+        .cloned()
+        .expect("batch")
+}
+
+// A size that v1 recorded one byte short, as it did for unmarked messages ending in 00 or a0, is corrected and explained; any other wrong size is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_sizes_that_v1_read_short_are_explained() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (expected, rollback) = rolled_back(dir.path()).await;
+    let RecordBatch::Email(emails) = batch_of(&expected, Collection::Email) else {
+        panic!("email batch");
+    };
+    let email = emails.first().expect("email");
+    for (last, short, explained) in [
+        (0x00, 1, true),
+        (0xa0, 1, true),
+        (0x00, 2, false),
+        (0xa1, 1, false),
+        (b'\n', 1, false),
+        (0x00, 0, false),
+    ] {
+        let mut message = testkit::BLOB.to_vec();
+        message.push(last);
+        let hash = model::BlobHash::of(&message);
+        rollback
+            .put_blob(&hash, message.clone().into(), model::Seen::Unknown)
+            .await
+            .expect("put blob");
+        let size = u32::try_from(message.len() + email.extra_headers.len()).expect("size");
+        let record = model::EmailRecord {
+            size: size - short,
+            blob_hash: hash,
+            ..email.clone()
+        };
+        let outcome = rollback
+            .upsert(
+                ACCOUNT,
+                &RecordBatch::Email(vec![record]),
+                WriteMode::Replace,
+            )
+            .await
+            .expect("rewrite");
+        let explanations: Vec<_> = outcome
+            .issues
+            .iter()
+            .map(|issue| issue.explains.clone())
+            .collect();
+        assert_eq!(
+            explanations,
+            if explained {
+                vec![Some(model::Explanation::Size(size))]
+            } else {
+                Vec::new()
+            },
+            "{last:#x} {short}"
+        );
+    }
+}
+
+// Messages and scripts are never written from content that does not match its key: the error names the blob, the object stays as it was, and a later write repairs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn objects_are_not_written_from_wrong_content() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (expected, rollback) = rolled_back(dir.path()).await;
+    let data = dir.path().join("data");
+    for collection in [Collection::Email, Collection::SieveScript] {
+        let batch = batch_of(&expected, collection);
+        let mut blobs = Vec::new();
+        batch.collect_blobs(&mut blobs);
+        let &(hash, _) = blobs.first().expect("blob");
+        let right = testkit::BLOB;
+        assert_eq!(hash, model::BlobHash::of(right));
+        for wrong in [&right[..right.len() / 2], b"<html>503</html>", b""] {
+            let blob_store = rollback.server().expect("server").blob_store();
+            blob_store
+                .put_blob(&hash.0, wrong, CompressionAlgo::None)
+                .await
+                .expect("wrong blob");
+            for mode in [WriteMode::Create, WriteMode::Replace] {
+                let outcome = rollback
+                    .upsert(ACCOUNT, &batch, mode)
+                    .await
+                    .expect("refused");
+                assert!(
+                    outcome
+                        .issues
+                        .iter()
+                        .any(|issue| issue.severity == Severity::Error
+                            && issue.explains == Some(model::Explanation::DamagedBlob(hash))),
+                    "{:?}",
+                    outcome.issues
+                );
+            }
+            rollback
+                .put_blob(&hash, right.into(), model::Seen::Unknown)
+                .await
+                .expect("repair");
+            let outcome = rollback
+                .upsert(ACCOUNT, &batch, WriteMode::Replace)
+                .await
+                .expect("rewrite");
+            assert!(
+                outcome
+                    .issues
+                    .iter()
+                    .all(|issue| issue.severity == Severity::Warning),
+                "{:?}",
+                outcome.issues
+            );
+        }
+    }
+    drop(rollback);
+    let actual = snapshot(&source(&data).await).await;
     assert_eq!(
         without_sieve_blobs(actual.batches),
         without_sieve_blobs(expected.batches)
@@ -591,7 +774,11 @@ async fn sieve_and_event_alarms() {
 
     let hash = model::BlobHash(*store::blake3::hash(SCRIPT).as_bytes());
     rollback
-        .put_blob(&hash, bytes::Bytes::from_static(SCRIPT))
+        .put_blob(
+            &hash,
+            bytes::Bytes::from_static(SCRIPT),
+            model::Seen::Unknown,
+        )
         .await
         .expect("script blob");
     let script = model::SieveRecord {

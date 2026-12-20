@@ -1,0 +1,18 @@
+{
+  "objects": [
+    {
+      "key": "x:Domain/b",
+      "value": {
+        "name": "example.org",
+        "isEnabled": true
+      }
+    },
+    {
+      "key": "x:Domain/c",
+      "value": {
+        "name": "example.com",
+        "isEnabled": false
+      }
+    }
+  ]
+}

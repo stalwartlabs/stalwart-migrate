@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::failpoint::failpoint;
 use std::path::PathBuf;
 
 use bytes::Bytes;
@@ -12,15 +11,16 @@ use common::{auth::AccountTenantIds, storage::index::ObjectIndexBuilder};
 use email::message::metadata::{MessageData, MessageMetadata};
 use futures::{StreamExt, TryStreamExt, stream};
 use model::{
-    AccountPointers, BlobHash, CategorySet, ChangeLogRecord, ClaimId, Collection, Counters,
-    Edition, GlobalBatch, Issue, IssueKind, LogCollection, RecordBatch, RegistryCounter,
-    RegistryKey, RegistryRecord, Severity, ShareNotificationRecord, SharedDeletion, SharedPlan,
-    SpamModelChange, Subject, Target, TargetProbe, WriteMode, WriteOutcome,
+    AccountPointers, BlobHash, BlobWrite, CategorySet, ChangeLogRecord, ClaimId, Collection,
+    Counters, Edition, GlobalBatch, Issue, IssueKind, LogCollection, RecordBatch, RegistryCounter,
+    RegistryKey, RegistryRecord, Seen, Severity, ShareNotificationRecord, SharedDeletion,
+    SharedPlan, SpamModelChange, StoredObject, Subject, Target, TargetProbe, WriteMode,
+    WriteOutcome, look_up_blob,
 };
 use roaring::RoaringBitmap;
 use store::{
     IterateParams, U32_LEN, ValueKey,
-    write::{AlignedBytes, Archive, BatchBuilder, BlobOp, key::DeserializeBigEndian},
+    write::{AlignedBytes, Archive, BatchBuilder, key::DeserializeBigEndian},
 };
 use types::{
     blob_hash::BlobHash as V016BlobHash, collection::Collection as V016Collection,
@@ -28,6 +28,7 @@ use types::{
 };
 
 use crate::{
+    blobs::SharedObjects,
     counters::v016_collection,
     error::trc_error,
     shared::planned_shared_changes,
@@ -269,22 +270,23 @@ impl Target for V016Target {
             .await
     }
 
-    async fn put_blob(&self, hash: &BlobHash, data: Bytes) -> model::Result<()> {
-        let server = self.server()?;
-        server
-            .blob_store()
-            .put_blob(hash.as_bytes(), &data, server.core.email.compression)
-            .await
-            .map_err(trc_error)?;
-        failpoint!("blob.put");
-        let mut batch = BatchBuilder::new();
-        batch.set(
-            BlobOp::Commit {
-                hash: V016BlobHash(hash.0),
-            },
-            Vec::new(),
-        );
-        self.commit(batch).await
+    async fn look_up_blob(&self, hash: &BlobHash) -> model::Result<StoredObject> {
+        look_up_blob(&SharedObjects(self.server()?), hash).await
+    }
+
+    async fn put_blob(&self, hash: &BlobHash, data: Bytes, seen: Seen) -> model::Result<BlobWrite> {
+        self.write_blob(hash, &data, seen).await
+    }
+
+    async fn commit_blobs(&self, hashes: &[BlobHash]) -> model::Result<()> {
+        if hashes.is_empty() && self.server.get().is_none() {
+            return Ok(());
+        }
+        self.commit_blobs(hashes).await
+    }
+
+    async fn put_damaged_blob(&self, hash: &BlobHash, data: Bytes) -> model::Result<()> {
+        self.create_blob(hash, &data).await
     }
 
     async fn shared_deletions(&self, account_id: u32) -> model::Result<Vec<SharedDeletion>> {

@@ -92,6 +92,15 @@ impl GroupwareResources {
         !grants.is_empty()
     }
 
+    pub fn has_container_grant(&self, access_token: &AccessToken, acl: Acl) -> bool {
+        self.resources_with_acls().any(|resource| {
+            resource
+                .acls()
+                .iter()
+                .any(|grant| access_token.is_member(grant.account_id) && grant.grants.contains(acl))
+        })
+    }
+
     pub fn container_acl(&self, access_token: &AccessToken, document_id: u32) -> Bitmap<Acl> {
         let mut account_acls = Bitmap::<Acl>::new();
 
@@ -127,6 +136,12 @@ impl GroupwareResources {
                     .any(|name| name.parent_id == container_id)
             })
             .filter_map(move |resource| self.child_path(resource.document_id(), container_id))
+    }
+
+    pub fn child_named(&self, container_id: u32, name: &str) -> Option<u32> {
+        self.container_resource_path_by_id(container_id)
+            .and_then(|container| self.by_path(&format!("{}/{name}", container.path())))
+            .map(|child| child.document_id())
     }
 
     pub fn event_ids_with_flags(&self, mask: u16) -> RoaringBitmap {

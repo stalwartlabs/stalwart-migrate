@@ -1,0 +1,19 @@
+{
+  "objects": [
+    {
+      "key": "x:Enterprise",
+      "value": {
+        "licenseKey": {
+          "@type": "None"
+        },
+        "logoUrl": null
+      }
+    },
+    {
+      "key": "x:CalendarAlarm",
+      "value": {
+        "template": null
+      }
+    }
+  ]
+}

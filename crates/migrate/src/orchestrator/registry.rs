@@ -5,7 +5,7 @@
  */
 
 use crate::failpoint::failpoint;
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use model::{
     BlobHash, Category, CategorySet, Explanation, Issue, IssueKind, RegistryEntries, RegistryKey,
@@ -20,7 +20,7 @@ use super::{
     BlobMode, RemovalPolicy, RunDirection,
     account::mass_removal,
     blob_check::check_each,
-    blobs::BLOB_MEMORY_PER_SLOT,
+    blobs::{BLOB_MEMORY_PER_SLOT, SharedRead},
     context::Context,
     error::RunError,
     retry::{Backoff, RetryPolicy, retry},
@@ -182,7 +182,28 @@ pub(super) struct BlobRecords {
 
 struct SourceEntry {
     hash: ContentHash,
-    json: Vec<u8>,
+    json: Arc<[u8]>,
+}
+
+fn placeholder_fields(
+    writes: &[RegistryRecord],
+    deferred: &[RegistryRecord],
+) -> FxHashMap<RegistryKey, String> {
+    if deferred.is_empty() {
+        return FxHashMap::default();
+    }
+    let complete: FxHashMap<&RegistryKey, &Value> = deferred
+        .iter()
+        .map(|record| (&record.key, &record.json))
+        .collect();
+    writes
+        .iter()
+        .filter_map(|write| {
+            complete
+                .get(&write.key)
+                .map(|json| (write.key.clone(), changed_fields(&write.json, json)))
+        })
+        .collect()
 }
 
 impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, St, C> {
@@ -199,17 +220,26 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         self.check_shutdown()?;
 
         let mut buf = Vec::new();
+        let source_issues = self.source.registry_issues();
+        let mut explained: FxHashMap<&RegistryKey, Vec<&str>> = FxHashMap::default();
+        for issue in &source_issues {
+            if let Subject::Registry(key) = &issue.subject {
+                explained.entry(key).or_default().push(&issue.message);
+            }
+        }
         let mut sources: FxHashMap<RegistryKey, SourceEntry> =
             FxHashMap::with_capacity_and_hasher(objects.len(), Default::default());
         for record in &objects {
-            let hash = content_hash(&record.json, &mut buf, &record.key)?;
-            sources.insert(
-                record.key.clone(),
-                SourceEntry {
-                    hash,
-                    json: buf.clone(),
-                },
-            );
+            let mut hash = content_hash(&record.json, &mut buf, &record.key)?;
+            let json = Arc::from(buf.as_slice());
+            if let Some(messages) = explained.get(&record.key) {
+                for message in messages {
+                    buf.push(0);
+                    buf.extend_from_slice(message.as_bytes());
+                }
+                hash = ContentHash::of(&buf);
+            }
+            sources.insert(record.key.clone(), SourceEntry { hash, json });
         }
         let converted = self
             .converter
@@ -247,7 +277,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
 
         let empty = SourceEntry {
             hash: ContentHash::of(b""),
-            json: Vec::new(),
+            json: Arc::default(),
         };
         let mut final_hashes: FxHashMap<RegistryKey, ContentHash> = FxHashMap::default();
         for record in &converted.deferred {
@@ -299,20 +329,9 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
             written.insert(record.key.clone());
             writes.push(record);
         }
-        let mut placeholders: FxHashMap<RegistryKey, String> = FxHashMap::default();
-        let mut deferred_writes = Vec::new();
-        for record in converted.deferred {
-            if !written.contains(&record.key) {
-                continue;
-            }
-            if let Some(placeholder) = writes.iter().find(|write| write.key == record.key) {
-                placeholders.insert(
-                    record.key.clone(),
-                    changed_fields(&placeholder.json, &record.json),
-                );
-            }
-            deferred_writes.push(record);
-        }
+        let mut deferred_writes = converted.deferred;
+        deferred_writes.retain(|record| written.contains(&record.key));
+        let placeholders = placeholder_fields(&writes, &deferred_writes);
         let (mut blob_writes, mut writes): (Vec<RegistryRecord>, Vec<RegistryRecord>) = writes
             .into_iter()
             .partition(|record| self.target.registry_blob(record).is_some());
@@ -375,6 +394,18 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                 _ => !changed.is_empty(),
             })
             .collect();
+        issues.extend(
+            source_issues
+                .into_iter()
+                .filter(|issue| match &issue.subject {
+                    Subject::Registry(key) => {
+                        categories.contains(self.converter.category(&key.object))
+                            && !repeated.contains(key)
+                            && (changed.contains(key) || !sources.contains_key(key))
+                    }
+                    _ => true,
+                }),
+        );
         issues.extend(
             unreadable
                 .into_iter()
@@ -721,7 +752,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         if refs.is_empty() {
             return Ok(());
         }
-        let missing = match self.options.blob_mode {
+        let absent = match self.options.blob_mode {
             BlobMode::Copy => {
                 self.copy_missing_blobs(
                     refs.iter()
@@ -730,16 +761,33 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                 )
                 .await?
             }
-            BlobMode::Shared => self.missing_stored_blobs(&refs).await?,
+            BlobMode::Shared => {
+                let mut absent = self
+                    .load_shared_blobs(
+                        refs.iter()
+                            .map(|(hash, _)| (*hash, BLOB_MEMORY_PER_SLOT))
+                            .collect(),
+                        SharedRead::Discard,
+                    )
+                    .await?
+                    .absent;
+                absent.missing = self.missing_stored_blobs(&refs).await?;
+                absent
+            }
         };
-        if missing.is_empty() {
+        issues.extend(
+            refs.into_iter()
+                .filter(|(hash, _)| self.damaged.contains(hash))
+                .map(|(hash, key)| self.damaged_blob(Subject::Registry(key), hash)),
+        );
+        if absent.is_empty() {
             return Ok(());
         }
         for record in writes.iter() {
-            let Some(hash) = self
+            let Some((hash, why)) = self
                 .target
                 .registry_blob(record)
-                .filter(|hash| missing.binary_search(hash).is_ok())
+                .and_then(|hash| absent.reason(&hash).map(|why| (hash, why)))
             else {
                 continue;
             };
@@ -752,7 +800,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                             IssueKind::Dropped,
                             Subject::Registry(key.clone()),
                             format!(
-                                "expired at {at} and its blob {hash} is missing in the source; Stalwart had already purged this spam training sample, so it was not copied"
+                                "expired at {at} and its blob {hash} {why}; Stalwart had already purged this spam training sample, so it was not copied"
                             ),
                         )
                         .explaining(Explanation::Missing),
@@ -764,7 +812,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                         Severity::Error,
                         IssueKind::Skipped,
                         Subject::Registry(key.clone()),
-                        format!("blob {hash} is missing in the source; the object was not copied"),
+                        format!("blob {hash} {why}; the object was not copied"),
                     ));
                     failed.insert(key);
                 }

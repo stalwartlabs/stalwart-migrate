@@ -168,6 +168,10 @@ impl Record for FileNodeRecord {
         self.document_id
     }
 
+    fn weight(&self) -> u64 {
+        BASE_WEIGHT + self.file.as_ref().map_or(0, |file| u64::from(file.size))
+    }
+
     fn blob(&self) -> Option<(BlobHash, u64)> {
         self.file
             .as_ref()
@@ -356,6 +360,19 @@ mod tests {
         assert_eq!(batch.front_len(10, 2600), 2);
         assert_eq!(batch.front_len(10, 1), 1);
         assert_eq!(emails(&[]).front_len(10, 10), 0);
+
+        let file = |document_id, size| FileNodeRecord {
+            document_id,
+            file: Some(crate::FileRecord {
+                blob_hash: BlobHash([0; 32]),
+                size,
+                media_type: None,
+                executable: false,
+            }),
+            ..Default::default()
+        };
+        let files = RecordBatch::FileNode(vec![file(1, 1000), file(2, 1000), file(3, 1000)]);
+        assert_eq!(files.front_len(10, 2600), 2);
     }
 
     #[test]

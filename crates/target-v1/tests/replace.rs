@@ -15,7 +15,7 @@ use model::{
     AclRecord, AddressBookRecord, BlobHash, CalendarEventRecord, CalendarRecord, CategorySet,
     Collection, ContactRecord, Counters, DavNameRecord, DeadPropertyRecord, DeadPropertyTag,
     Edition, EmailRecord, MailboxRecord, MailboxUid, RecordBatch, RegistryCounter, RegistryKey,
-    RegistryRecord, Severity, Subject, Target, WriteMode,
+    RegistryRecord, Severity, SieveRecord, Subject, Target, WriteMode,
 };
 use registry::{schema::prelude::ObjectType, types::EnumImpl};
 use serde_json::{Value, json};
@@ -24,17 +24,19 @@ use store::{
     IterateParams, Subspace, ValueKey, blake3,
     query::acl::AclQuery,
     write::{
-        AnyKey, Archive, ArchiveBytes, BatchBuilder, BlobLink, BlobOp, QueueDocumentId,
-        RegistryClass, SearchIndex, SearchIndexClass, ValueClass,
+        AnyKey, Archive, ArchiveBytes, BatchBuilder, BlobLink, BlobOp, IndexPropertyClass,
+        QueueDocumentId, RegistryClass, SearchIndex, SearchIndexClass, ValueClass,
     },
+    xxhash_rust::xxh3::xxh3_128,
 };
 use target_v1::{TargetConfig, V1Target};
 use types::{
     blob_hash::BlobHash as V1BlobHash,
     collection::Collection as V1Collection,
-    field::{ContactField, EmailField},
+    field::{ContactField, EmailField, MailboxField},
     id::Id,
 };
+use utils::hash128::Hash128;
 
 const ACCOUNT_ID: u32 = 7;
 const OTHER_ID: u32 = 8;
@@ -70,6 +72,10 @@ fn account(id: u32, name: &str) -> RegistryRecord {
 }
 
 async fn setup(dir: &Path) -> V1Target {
+    setup_with_blob_store(dir, None).await
+}
+
+async fn setup_with_blob_store(dir: &Path, blob_store: Option<Value>) -> V1Target {
     let config = dir.join("target.json");
     std::fs::write(
         &config,
@@ -100,6 +106,10 @@ async fn setup(dir: &Path) -> V1Target {
     });
     records.push(account(ACCOUNT_ID, "bob"));
     records.push(account(OTHER_ID, "carol"));
+    records.extend(blob_store.map(|json| RegistryRecord {
+        key: RegistryKey::singleton("BlobStore"),
+        json,
+    }));
     let outcome = target.write_registry(&records).await.expect("registry");
     assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
     target.start_server().await.expect("server");
@@ -260,7 +270,11 @@ async fn email_replace_survives_index_worker() {
     create_inbox(&target, ACCOUNT_ID).await;
     for message in [MESSAGE, DELETED] {
         target
-            .put_blob(&hash(message), Bytes::from_static(message))
+            .put_blob(
+                &hash(message),
+                Bytes::from_static(message),
+                model::Seen::Unknown,
+            )
             .await
             .expect("blob");
     }
@@ -324,7 +338,11 @@ async fn destroyed_email_is_not_left_to_the_index_queue() {
     let target = setup(dir.path()).await;
     create_inbox(&target, ACCOUNT_ID).await;
     target
-        .put_blob(&hash(DELETED), Bytes::from_static(DELETED))
+        .put_blob(
+            &hash(DELETED),
+            Bytes::from_static(DELETED),
+            model::Seen::Unknown,
+        )
         .await
         .expect("blob");
     target
@@ -493,7 +511,11 @@ async fn wipe_account_cleans_queues_and_owned_grants() {
         .await
         .expect("other mailboxes");
     target
-        .put_blob(&hash(MESSAGE), Bytes::from_static(MESSAGE))
+        .put_blob(
+            &hash(MESSAGE),
+            Bytes::from_static(MESSAGE),
+            model::Seen::Unknown,
+        )
         .await
         .expect("blob");
     target
@@ -606,7 +628,11 @@ async fn finalize_recalculates_quota() {
     let target = setup(dir.path()).await;
     create_inbox(&target, ACCOUNT_ID).await;
     target
-        .put_blob(&hash(MESSAGE), Bytes::from_static(MESSAGE))
+        .put_blob(
+            &hash(MESSAGE),
+            Bytes::from_static(MESSAGE),
+            model::Seen::Unknown,
+        )
         .await
         .expect("blob");
     target
@@ -810,12 +836,409 @@ async fn blob_store_has_blob() {
     let dir = tempfile::tempdir().expect("tempdir");
     let target = setup(dir.path()).await;
     target
-        .put_blob(&hash(MESSAGE), Bytes::from_static(MESSAGE))
+        .put_blob(
+            &hash(MESSAGE),
+            Bytes::from_static(MESSAGE),
+            model::Seen::Unknown,
+        )
         .await
         .expect("blob");
     let blobs = target.server().expect("server").blob_store();
     assert!(blobs.has_blob(&hash(MESSAGE).0).await.expect("present"));
     assert!(!blobs.has_blob(&hash(DELETED).0).await.expect("absent"));
+}
+
+fn script_record(document_id: u32, stored: &[u8], script: &[u8]) -> SieveRecord {
+    SieveRecord {
+        document_id,
+        name: "main".into(),
+        blob_hash: hash(stored),
+        size: script.len() as u32,
+        vacation: None,
+    }
+}
+
+async fn setup_with_shared_files(dir: &Path) -> V1Target {
+    setup_with_blob_store(
+        dir,
+        Some(json!({"@type": "FileSystem", "path": dir.join("blobs"), "depth": 1})),
+    )
+    .await
+}
+
+fn blob_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut files: Vec<_> = std::fs::read_dir(dir.join("blobs"))
+        .expect("blobs")
+        .flat_map(|folder| std::fs::read_dir(folder.expect("folder").path()).expect("folder"))
+        .map(|file| file.expect("file").path())
+        .collect();
+    files.sort();
+    files
+}
+
+// A script already in a shared blob store is adopted without a write, a new one is stored, and one whose blob went away is stored again.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_scripts_are_adopted_and_restored() {
+    const SCRIPT: &[u8] = b"keep;";
+    const STORED: &[u8] = b"keep;compiled";
+    const OTHER: &[u8] = b"discard;";
+    const OTHER_STORED: &[u8] = b"discard;compiled";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = setup(dir.path()).await;
+    let cache = model::BlobCache::from_entries(vec![
+        (hash(STORED), Bytes::from_static(STORED)),
+        (hash(OTHER_STORED), Bytes::from_static(OTHER_STORED)),
+    ]);
+    let records = [
+        script_record(1, STORED, SCRIPT),
+        script_record(2, OTHER_STORED, OTHER),
+    ];
+    let server = target.server().expect("server");
+    server
+        .blob_store()
+        .put_blob(&hash(SCRIPT).0, SCRIPT, &server.core.blob.email)
+        .await
+        .expect("blob");
+    let adopt = || target.adopt_scripts(ACCOUNT_ID, &records, &cache);
+    adopt().await.expect("adopt");
+    let read = async |script: &[u8]| {
+        server
+            .get_blob(&hash(script).0, 0..usize::MAX)
+            .await
+            .expect("read")
+    };
+    assert_eq!(read(OTHER).await.as_deref(), Some(OTHER));
+    adopt().await.expect("known");
+
+    let restore = || target.restore_script_blobs(ACCOUNT_ID, &records, &cache);
+    assert_eq!(restore().await.expect("present"), 0);
+    server
+        .blob_store()
+        .delete_blob(&hash(SCRIPT).0)
+        .await
+        .expect("delete");
+    assert_eq!(restore().await.expect("restore"), 1);
+    assert_eq!(read(SCRIPT).await.as_deref(), Some(SCRIPT));
+}
+
+// Importing a script never writes a key that a shared store already has, whatever it holds; the final run repairs a damaged one.
+#[tokio::test(flavor = "multi_thread")]
+async fn existing_shared_script_files_are_not_written_before_the_final_run() {
+    const SCRIPT: &[u8] = "keep;\n# \u{b0}".as_bytes();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = setup_with_shared_files(dir.path()).await;
+    let cache = model::BlobCache::from_entries(vec![(hash(SCRIPT), Bytes::from_static(SCRIPT))]);
+    let records = [script_record(1, SCRIPT, SCRIPT)];
+    let server = target.server().expect("server");
+    server
+        .blob_store()
+        .put_blob(&hash(SCRIPT).0, SCRIPT, &server.core.blob.email)
+        .await
+        .expect("blob");
+    let files = blob_files(dir.path());
+    let [file] = files.as_slice() else {
+        panic!("one blob expected: {files:?}");
+    };
+    let import = async || {
+        target
+            .adopt_scripts(ACCOUNT_ID, &records, &cache)
+            .await
+            .expect("adopt");
+        let outcome = target
+            .upsert_with_blobs(
+                ACCOUNT_ID,
+                &RecordBatch::SieveScript(records.to_vec()),
+                WriteMode::Replace,
+                &cache,
+            )
+            .await
+            .expect("upsert");
+        assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+    };
+    std::fs::write(file, b"").expect("truncate");
+    import().await;
+    assert_eq!(std::fs::read(file).expect("file"), b"");
+    let restore = || target.restore_script_blobs(ACCOUNT_ID, &records, &cache);
+    assert_eq!(restore().await.expect("restore"), 1);
+    assert_eq!(restore().await.expect("complete"), 0);
+    let stored = server
+        .get_blob(&hash(SCRIPT).0, 0..usize::MAX)
+        .await
+        .expect("read");
+    assert_eq!(stored.as_deref(), Some(SCRIPT));
+
+    assert_eq!(blob_files(dir.path()), files, "temporary files are left");
+}
+
+// An error page or half of a blob in place of a script is never stored as the script, neither from the cache nor from the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_answers_are_never_stored_as_scripts() {
+    const SCRIPT: &[u8] = b"keep;";
+    const STORED: &[u8] = b"keep;compiled";
+    for wrong in [
+        b"<html>503 Service Unavailable</html>".as_slice(),
+        b"keep;c",
+        b"kee",
+        b"",
+    ] {
+        for cached in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let target = setup_with_shared_files(dir.path()).await;
+            let server = target.server().expect("server");
+            server
+                .blob_store()
+                .put_blob(&hash(STORED).0, wrong, &server.core.blob.email)
+                .await
+                .expect("blob");
+            let files = blob_files(dir.path());
+            let before = std::fs::read(files.first().expect("file")).expect("read");
+            let entries = if cached {
+                vec![(hash(STORED), Bytes::from_static(wrong))]
+            } else {
+                Vec::new()
+            };
+            let damaged = if cached {
+                vec![hash(STORED)]
+            } else {
+                Vec::new()
+            };
+            let cache = model::BlobCache::from_entries(entries).with_damaged(damaged);
+            let records = [script_record(1, STORED, SCRIPT)];
+            target
+                .adopt_scripts(ACCOUNT_ID, &records, &cache)
+                .await
+                .expect("adopt");
+            let outcome = target
+                .upsert_with_blobs(
+                    ACCOUNT_ID,
+                    &RecordBatch::SieveScript(records.to_vec()),
+                    WriteMode::Replace,
+                    &cache,
+                )
+                .await
+                .expect("upsert");
+            assert!(
+                outcome
+                    .issues
+                    .iter()
+                    .any(|issue| issue.severity == model::Severity::Error),
+                "{cached}: {:?}",
+                outcome.issues
+            );
+            let restored = target
+                .restore_script_blobs(ACCOUNT_ID, &records, &cache)
+                .await
+                .expect("restore");
+            assert_eq!(restored, 0);
+            assert_eq!(blob_files(dir.path()), files, "{cached}");
+            let after = std::fs::read(files.first().expect("file")).expect("read");
+            assert_eq!(after, before, "{cached}");
+        }
+    }
+}
+
+// A run that stops right after adopting a script v1 misreads leaves no record of it, and the final run still rewrites it.
+#[tokio::test(flavor = "multi_thread")]
+async fn misread_shared_scripts_are_rewritten_after_an_interrupted_adoption() {
+    const SCRIPT: &[u8] = "keep;\n# \u{b0}".as_bytes();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = setup_with_shared_files(dir.path()).await;
+    let cache = model::BlobCache::from_entries(vec![(hash(SCRIPT), Bytes::from_static(SCRIPT))]);
+    let records = [script_record(1, SCRIPT, SCRIPT)];
+    let server = target.server().expect("server");
+    server
+        .blob_store()
+        .put_blob(&hash(SCRIPT).0, SCRIPT, &server.core.blob.email)
+        .await
+        .expect("blob");
+    let files = blob_files(dir.path());
+    let [file] = files.as_slice() else {
+        panic!("one blob expected: {files:?}");
+    };
+    std::fs::write(file, SCRIPT).expect("unmarked");
+    for _ in 0..2 {
+        target
+            .adopt_scripts(ACCOUNT_ID, &records, &cache)
+            .await
+            .expect("adopt");
+        assert_eq!(std::fs::read(file).expect("file"), SCRIPT);
+    }
+    let restored = target
+        .restore_script_blobs(ACCOUNT_ID, &records, &cache)
+        .await;
+    assert_eq!(restored.expect("restore"), 1);
+    let stored = server
+        .get_blob(&hash(SCRIPT).0, 0..usize::MAX)
+        .await
+        .expect("read");
+    assert_eq!(stored.as_deref(), Some(SCRIPT));
+}
+
+// Replacing a shared blob keeps the mode of its file, and a symbolic link keeps leading to the replaced file.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn replaced_shared_files_keep_their_mode_and_links() {
+    use std::os::unix::fs::PermissionsExt;
+    const DATA: &[u8] = b"unmarked\0";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = setup_with_shared_files(dir.path()).await;
+    target
+        .put_blob(&hash(DATA), Bytes::from_static(DATA), model::Seen::Unknown)
+        .await
+        .expect("blob");
+    let files = blob_files(dir.path());
+    let [file] = files.as_slice() else {
+        panic!("one blob expected: {files:?}");
+    };
+    let moved = dir.path().join("moved");
+    std::fs::write(&moved, DATA).expect("unmarked");
+    std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o640)).expect("mode");
+    std::fs::remove_file(file).expect("remove");
+    std::os::unix::fs::symlink(&moved, file).expect("link");
+    target
+        .replace_blob(&hash(DATA), Bytes::from_static(DATA))
+        .await
+        .expect("replace");
+    assert!(std::fs::symlink_metadata(file).expect("link").is_symlink());
+    assert_ne!(std::fs::read(&moved).expect("moved"), DATA);
+    assert_eq!(
+        std::fs::metadata(&moved)
+            .expect("moved")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o640
+    );
+    assert_eq!(blob_files(dir.path()), files);
+}
+
+// A written blob counts as stored only after the commit, which makes the file durable first.
+#[tokio::test(flavor = "multi_thread")]
+async fn blobs_count_as_stored_only_once_they_are_committed() {
+    const DATA: &[u8] = b"durable";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = setup_with_shared_files(dir.path()).await;
+    let hash = hash(DATA);
+    target
+        .put_blob(&hash, Bytes::from_static(DATA), model::Seen::Unknown)
+        .await
+        .expect("blob");
+    assert_eq!(target.blobs_exist(&[hash]).await.expect("exists"), [false]);
+    target.commit_blobs(&[hash]).await.expect("commit");
+    assert_eq!(target.blobs_exist(&[hash]).await.expect("exists"), [true]);
+}
+
+// Only a blob that an object links counts as needed, not one that is merely stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn linked_blobs_are_told_apart_from_stored_ones() {
+    const SCRIPT: &[u8] = b"keep;";
+    const OTHER: &[u8] = b"discard;";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = setup_with_shared_files(dir.path()).await;
+    let cache = model::BlobCache::from_entries(vec![(hash(SCRIPT), Bytes::from_static(SCRIPT))]);
+    let records = [script_record(1, SCRIPT, SCRIPT)];
+    for data in [SCRIPT, OTHER] {
+        target
+            .put_blob(&hash(data), Bytes::from_static(data), model::Seen::Unknown)
+            .await
+            .expect("blob");
+        assert!(!target.blob_is_linked(&hash(data)).await.expect("stored"));
+    }
+    target
+        .upsert_with_blobs(
+            ACCOUNT_ID,
+            &RecordBatch::SieveScript(records.to_vec()),
+            WriteMode::Replace,
+            &cache,
+        )
+        .await
+        .expect("upsert");
+    assert!(target.blob_is_linked(&hash(SCRIPT)).await.expect("linked"));
+    assert!(!target.blob_is_linked(&hash(OTHER)).await.expect("other"));
+}
+
+// A script blob that a shared file system store lacks is written whole, also when its directory does not exist yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_shared_script_files_are_written_into_new_directories() {
+    const SCRIPT: &[u8] = b"keep;";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = setup_with_shared_files(dir.path()).await;
+    let cache = model::BlobCache::from_entries(vec![(hash(SCRIPT), Bytes::from_static(SCRIPT))]);
+    let records = [script_record(1, SCRIPT, SCRIPT)];
+    assert!(blob_files(dir.path()).is_empty());
+    target
+        .adopt_scripts(ACCOUNT_ID, &records, &cache)
+        .await
+        .expect("adopt");
+    let files = blob_files(dir.path());
+    let [file] = files.as_slice() else {
+        panic!("one blob expected: {files:?}");
+    };
+    std::fs::remove_dir_all(file.parent().expect("directory")).expect("purge");
+    let restored = target
+        .restore_script_blobs(ACCOUNT_ID, &records, &cache)
+        .await;
+    assert_eq!(restored.expect("restore"), 1);
+    assert_eq!(blob_files(dir.path()), files);
+}
+
+// A message or script whose blob cannot be decoded is reported, and the rest of the batch is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn undecodable_shared_blobs_are_reported_per_object() {
+    const BROKEN: &[u8] = b"not a compressed blob\xa1";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = setup_with_shared_files(dir.path()).await;
+    create_inbox(&target, ACCOUNT_ID).await;
+    for data in [DELETED, MESSAGE] {
+        target
+            .put_blob(&hash(data), Bytes::from_static(data), model::Seen::Unknown)
+            .await
+            .expect("blob");
+    }
+    let broken = {
+        let before = blob_files(dir.path());
+        target
+            .put_blob(
+                &hash(BROKEN),
+                Bytes::from_static(BROKEN),
+                model::Seen::Unknown,
+            )
+            .await
+            .expect("blob");
+        blob_files(dir.path())
+            .into_iter()
+            .find(|file| !before.contains(file))
+            .expect("new file")
+    };
+    std::fs::write(broken, BROKEN).expect("break");
+    let none = model::BlobCache::default();
+    let outcome = target
+        .upsert_with_blobs(
+            ACCOUNT_ID,
+            &RecordBatch::Email(vec![email(1, BROKEN, 1), email(2, MESSAGE, 2)]),
+            WriteMode::Create,
+            &none,
+        )
+        .await
+        .expect("messages");
+    assert!(!has_metadata(&target, 1).await);
+    assert!(has_metadata(&target, 2).await);
+    let scripts = target
+        .upsert_with_blobs(
+            ACCOUNT_ID,
+            &RecordBatch::SieveScript(vec![script_record(1, BROKEN, BROKEN)]),
+            WriteMode::Create,
+            &none,
+        )
+        .await
+        .expect("scripts");
+    for issues in [&outcome.issues, &scripts.issues] {
+        let [issue] = issues.as_slice() else {
+            panic!("one issue expected: {issues:?}");
+        };
+        assert_eq!(issue.severity, model::Severity::Error);
+        assert!(issue.message.contains("cannot be decoded"), "{issue:?}");
+    }
 }
 
 // A message body passed in the blob cache is imported without reading the blob store; uncached bodies still come from the store.
@@ -825,7 +1248,11 @@ async fn cached_email_body_skips_blob_store() {
     let target = setup(dir.path()).await;
     create_inbox(&target, ACCOUNT_ID).await;
     target
-        .put_blob(&hash(DELETED), Bytes::from_static(DELETED))
+        .put_blob(
+            &hash(DELETED),
+            Bytes::from_static(DELETED),
+            model::Seen::Unknown,
+        )
         .await
         .expect("blob");
     let cache = model::BlobCache::from_entries(vec![(hash(MESSAGE), Bytes::from_static(MESSAGE))]);
@@ -862,7 +1289,11 @@ async fn long_keyword_is_dropped_with_issue() {
     let target = setup(dir.path()).await;
     create_inbox(&target, ACCOUNT_ID).await;
     target
-        .put_blob(&hash(MESSAGE), Bytes::from_static(MESSAGE))
+        .put_blob(
+            &hash(MESSAGE),
+            Bytes::from_static(MESSAGE),
+            model::Seen::Unknown,
+        )
         .await
         .expect("blob");
     let long = "k".repeat(129);
@@ -1173,4 +1604,195 @@ async fn registry_rejections_are_tagged() {
             outcome.issues
         );
     }
+}
+
+async fn claim_holder(
+    target: &V1Target,
+    collection: V1Collection,
+    container: u32,
+    property: u8,
+    value: &str,
+) -> Option<u32> {
+    target
+        .store()
+        .get_value::<u32>(ValueKey {
+            account_id: ACCOUNT_ID,
+            collection: collection.into(),
+            document_id: container,
+            class: ValueClass::IndexProperty(IndexPropertyClass::Hash {
+                property,
+                hash: Hash128::from(xxh3_128(value.as_bytes())),
+            }),
+        })
+        .await
+        .expect("claim")
+}
+
+fn contact(document_id: u32, name: &str, uid: &str) -> ContactRecord {
+    ContactRecord {
+        document_id,
+        names: vec![DavNameRecord {
+            name: name.into(),
+            parent_id: 0,
+        }],
+        vcard: format!("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\nFN:Carol\r\nEND:VCARD\r\n"),
+        ..Default::default()
+    }
+}
+
+// Deleting a singleton returns it to the v1 default and releases its references, and its value can be written again.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_singletons_return_to_the_default() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = setup(dir.path()).await;
+    let domain = RegistryRecord {
+        key: RegistryKey::new("Domain", 9),
+        json: json!({"name": "default.example"}),
+    };
+    let outcome = target
+        .write_registry(std::slice::from_ref(&domain))
+        .await
+        .expect("domain");
+    assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+    let record = RegistryRecord {
+        key: RegistryKey::singleton("SystemSettings"),
+        json: json!({
+            "defaultHostname": "mail.example.org",
+            "defaultDomainId": Id::new(9).to_string(),
+        }),
+    };
+    for _ in 0..2 {
+        let outcome = target
+            .write_registry(std::slice::from_ref(&record))
+            .await
+            .expect("write");
+        assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+        target
+            .delete_registry(std::slice::from_ref(&record.key))
+            .await
+            .expect("delete");
+        let stored = target
+            .read_registry(std::slice::from_ref(&record.key))
+            .await
+            .expect("read");
+        assert!(stored.iter().all(Option::is_none), "{stored:?}");
+    }
+    target
+        .delete_registry(std::slice::from_ref(&domain.key))
+        .await
+        .expect("delete the domain the settings referred to");
+}
+
+// Cards sharing a UID or a name are all written, the first one holds the unique claims, and swapping names in one batch works.
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_contact_claims_keep_the_first_holder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = setup(dir.path()).await;
+    target
+        .upsert(
+            ACCOUNT_ID,
+            &RecordBatch::AddressBook(vec![AddressBookRecord {
+                document_id: 0,
+                name: "default".into(),
+                ..Default::default()
+            }]),
+            WriteMode::Create,
+        )
+        .await
+        .expect("address book");
+    let write = async |records, mode| {
+        let outcome = target
+            .upsert(ACCOUNT_ID, &RecordBatch::ContactCard(records), mode)
+            .await
+            .expect("contacts");
+        assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+    };
+    let holder = async |property: ContactField, value| {
+        claim_holder(
+            &target,
+            V1Collection::ContactCard,
+            0,
+            property.into(),
+            value,
+        )
+        .await
+    };
+    write(
+        vec![
+            contact(1, "a.vcf", "same"),
+            contact(2, "b.vcf", "same"),
+            contact(3, "a.vcf", "other"),
+        ],
+        WriteMode::Create,
+    )
+    .await;
+    assert_eq!(holder(ContactField::UidClaim, "same").await, Some(1));
+    assert_eq!(holder(ContactField::UidClaim, "other").await, Some(3));
+    assert_eq!(holder(ContactField::NameClaim, "a.vcf").await, Some(1));
+    assert_eq!(holder(ContactField::NameClaim, "b.vcf").await, Some(2));
+
+    write(
+        vec![contact(1, "b.vcf", "same"), contact(2, "a.vcf", "same")],
+        WriteMode::Replace,
+    )
+    .await;
+    assert_eq!(holder(ContactField::NameClaim, "a.vcf").await, Some(2));
+
+    target
+        .delete(ACCOUNT_ID, Collection::ContactCard, &[1, 2, 3])
+        .await
+        .expect("delete");
+    for (property, value) in [
+        (ContactField::UidClaim, "same"),
+        (ContactField::UidClaim, "other"),
+        (ContactField::NameClaim, "a.vcf"),
+        (ContactField::NameClaim, "b.vcf"),
+    ] {
+        assert_eq!(holder(property, value).await, None, "{value}");
+    }
+}
+
+// Sibling mailboxes that differ only by case, which v1.3 no longer allows creating, are both written.
+#[tokio::test(flavor = "multi_thread")]
+async fn mailboxes_differing_by_case_are_written() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = setup(dir.path()).await;
+    let mailbox = |document_id, name: &str| MailboxRecord {
+        document_id,
+        name: name.into(),
+        uid_validity: 1,
+        ..Default::default()
+    };
+    let outcome = target
+        .upsert(
+            ACCOUNT_ID,
+            &RecordBatch::Mailbox(vec![mailbox(5, "Work"), mailbox(6, "work")]),
+            WriteMode::Create,
+        )
+        .await
+        .expect("mailboxes");
+    assert!(outcome.issues.is_empty(), "{:?}", outcome.issues);
+    assert_eq!(
+        claim_holder(
+            &target,
+            V1Collection::Mailbox,
+            u32::MAX,
+            MailboxField::NameClaim.into(),
+            "work",
+        )
+        .await,
+        Some(5)
+    );
+    target.wipe_account(ACCOUNT_ID).await.expect("wipe");
+    assert_eq!(
+        claim_holder(
+            &target,
+            V1Collection::Mailbox,
+            u32::MAX,
+            MailboxField::NameClaim.into(),
+            "work",
+        )
+        .await,
+        None
+    );
 }

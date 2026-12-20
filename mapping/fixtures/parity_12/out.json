@@ -305,6 +305,20 @@
     },
     {
       "change": "dropped",
+      "key": "x:CalendarScheduling",
+      "level": "warning",
+      "path": "emailTemplate",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:CalendarScheduling",
+      "level": "warning",
+      "path": "httpRsvpUrl",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
       "key": "x:DkimSignature/c",
       "level": "warning",
       "path": "flags/donotexplode",
@@ -388,13 +402,6 @@
       "reason": "no equivalent in the target version"
     },
     {
-      "change": "dropped",
-      "key": "x:WebDav",
-      "level": "warning",
-      "path": "deadPropertyMaxSize",
-      "reason": "no equivalent in the target version"
-    },
-    {
       "change": "moved",
       "key": "x:Email",
       "level": "info",
@@ -405,6 +412,12 @@
       "key": "x:Email",
       "level": "info",
       "path": "compressionAlgorithm"
+    },
+    {
+      "change": "moved",
+      "key": "x:Enterprise",
+      "level": "info",
+      "path": "logo"
     },
     {
       "change": "moved",
@@ -711,6 +724,12 @@
       "key": "x:SpfReportSettings",
       "level": "warning",
       "path": "fromName"
+    },
+    {
+      "change": "transformed",
+      "key": "x:Tenant/d",
+      "level": "info",
+      "path": "logo"
     }
   ],
   "deferred": [],
@@ -720,7 +739,9 @@
       "key": "x:Tenant/d",
       "source": "x:Tenant/d",
       "value": {
-        "logo": "s8",
+        "branding": {
+          "logo": "s8"
+        },
         "name": "s0",
         "permissions": {
           "@type": "Replace",
@@ -905,16 +926,16 @@
       "key": "x:Alert/c",
       "source": "x:Alert/c",
       "value": {
-        "condition": {
-          "else": "rcpt_domain",
-          "match": {}
-        },
-        "emailAlert": {
-          "@type": "Enabled",
+        "channel": {
+          "@type": "Email",
           "fromAddress": "a@b.c",
           "fromName": "s2",
           "subject": "s6",
           "to": {}
+        },
+        "condition": {
+          "else": "rcpt_domain",
+          "match": {}
         },
         "enable": true
       }
@@ -1165,6 +1186,13 @@
       }
     },
     {
+      "key": "x:Branding",
+      "source": "x:Enterprise",
+      "value": {
+        "logo": "https://x.example/v1/chat/completions"
+      }
+    },
+    {
       "key": "x:Cache",
       "source": "x:Cache",
       "value": {
@@ -1206,8 +1234,7 @@
         "enable": false,
         "fromAddress": "a@b.c",
         "fromName": "Stalwart Calendar",
-        "minTriggerInterval": 3600000,
-        "template": null
+        "minTriggerInterval": 3600000
       }
     },
     {
@@ -1215,11 +1242,9 @@
       "source": "x:CalendarScheduling",
       "value": {
         "autoAddInvitations": false,
-        "emailTemplate": "s1",
         "enable": true,
         "httpRsvpEnable": true,
         "httpRsvpLinkExpiry": 5,
-        "httpRsvpUrl": "https://x.example/v1/chat/completions",
         "maxItipSize": 100
       }
     },
@@ -1652,7 +1677,6 @@
           "dnsServerId": "c",
           "origin": null
         },
-        "logo": null,
         "memberTenantId": null,
         "name": "s1",
         "reportAddressUri": null,
@@ -1726,8 +1750,7 @@
       "value": {
         "apiKey": {
           "@type": "None"
-        },
-        "logo": "https://x.example/v1/chat/completions"
+        }
       }
     },
     {

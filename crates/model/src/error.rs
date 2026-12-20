@@ -45,6 +45,16 @@ impl Error {
         matches!(self, Error::Fatal(_))
     }
 
+    pub fn about(self, context: impl fmt::Display) -> Self {
+        let with = |message: Box<str>| format!("{context}: {message}").into_boxed_str();
+        match self {
+            Error::Transient(message) => Error::Transient(with(message)),
+            Error::TooLarge(message) => Error::TooLarge(with(message)),
+            Error::Account(message) => Error::Account(with(message)),
+            Error::Fatal(message) => Error::Fatal(with(message)),
+        }
+    }
+
     pub fn message(&self) -> &str {
         match self {
             Error::Transient(message)

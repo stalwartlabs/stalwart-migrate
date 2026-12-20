@@ -10,7 +10,7 @@ use registry::{
     types::{EnumImpl, datetime::UTCDateTime},
 };
 use roaring::RoaringBitmap;
-use serde_json::Value;
+use serde_json::{Value, json};
 use smtp::reporting::index::ExternalReportIndex;
 use store::{
     Deserialize, IterateParams, Store, U16_LEN, U64_LEN, ValueKey,
@@ -33,6 +33,8 @@ const NOT_VALID_AFTER: &str = "notValidAfter";
 const FILE_BACKED: [&str; 2] = ["certificate", "privateKey"];
 const TYPE_TAG: &str = "@type";
 const FILE_TYPE: &str = "File";
+const UNSET_TYPE: &str = "None";
+const PUBLIC_LINK_KEY: &str = "publicLinkKey";
 
 fn item_key(object_type: ObjectType, item_id: u64) -> ValueKey<ValueClass> {
     ValueKey::from(ValueClass::Registry(RegistryClass::Item {
@@ -176,6 +178,15 @@ pub fn expires_on_start(name: &str) -> bool {
 
 pub fn is_certificate(name: &str) -> bool {
     expiring_type(name) == Some(ObjectType::Certificate)
+}
+
+pub fn clear_generated_on_start(name: &str, json: &mut Value) {
+    if ObjectType::parse(name.strip_prefix(OBJECT_PREFIX).unwrap_or(name))
+        == Some(ObjectType::CalendarScheduling)
+        && let Some(key) = json.get_mut(PUBLIC_LINK_KEY)
+    {
+        *key = json!({ TYPE_TAG: UNSET_TYPE });
+    }
 }
 
 pub fn refreshed_on_start(name: &str, json: &Value) -> bool {

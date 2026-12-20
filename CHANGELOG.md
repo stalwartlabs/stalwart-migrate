@@ -2,6 +2,43 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-21
+
+### Added
+- Migration from v0.15.0 to v0.15.5 directly to v1, with incremental runs, shared blob stores and verification as for v0.16. Everything except the configuration is migrated; DKIM keys are taken from a `migrate_v016.py` export (`--v015-export`, `--v015-blob-store`). Rollback to v0.15 is not supported, and `rollback` refuses a v1 store that was migrated from it. See [Migrating from v0.15](README.md#migrating-from-v015).
+
+### Changed
+- The tool writes stores for Stalwart v1.3.1, which it now requires. A migration started with an earlier version of the tool must be finished with that version, followed by a Stalwart upgrade, or started again with a new target.
+- Rollback reads stores used by Stalwart v1.3 and refuses one last used by an earlier v1 version, whose logos and templates it would lose.
+- Server, tenant and domain logos move to the branding settings of v1.3, and email alerts become the email channel of the alert; rollback moves them back and reports the other alert channels and branding settings as dropped.
+- Custom calendar alarm, invitation and RSVP templates and the custom RSVP URL, which v1.3 no longer has, are dropped with a warning.
+- Default roles get the permissions new in v1.3 (booking pages, polls, video providers, branding, messaging gateways).
+- The changed default of the maximum number of event attendees (20 to 100) adopts the v1.3 value.
+- `prepare` asks whether domains disabled in v0.16, which ignored the setting, are migrated as enabled or stay disabled, since v1.3 refuses mail and sign-ins for disabled domains. Each one is reported with a warning.
+- Documents sharing a mailbox name, file name, DAV resource name or UID, which v1.3 no longer allows creating, are all copied.
+- Applications whose URL prefix v1.3 reserves (`book`, `poll`, `video` and `rsvp`) are reported with a warning.
+- `run` refuses to reuse the blob store when `--target-path-map` moves it to another directory, and to copy the blobs into a directory inside the source blob store or the reverse.
+- `prepare` asks whether to copy or reuse a blob store only where a copy is possible: a file system store that `--target-path-map`, which `prepare` now accepts as well, moves to another directory. The recommended answer is then to copy. Other blob stores are shared without a question, and plans that already have an answer work as before.
+- The user name and password of a store definition can change between runs. State directories written by 1.1.0 or earlier are accepted with the login they were written with, and can change it after one run.
+- The tool needs less memory for servers with many accounts or spam samples.
+
+### Fixed
+- With the open source edition as the target, administrators of a tenant no longer become administrators of the whole server: they become regular users, and the accounts, groups and resources of a tenant are denied the permissions their tenant did not allow. Each one is reported with a warning.
+- Accounts, groups and roles of a tenant keep roles that belong to another tenant or to none: each tenant gets its own copy of such a role, without system-level permissions. Earlier versions removed these references, with a warning.
+- In a shared blob store, a Sieve script that v0.16 already stored under the same key is no longer rewritten before the final run, and the final run restores script blobs that the blob cleanup of v0.16 deleted, also for accounts without changes. Earlier versions could not finish the final run in that case.
+- A file system blob store reached through two different paths is recognised as the same store, so the copy answer no longer writes into the store of the running server.
+- A blob that cannot be decoded is reported for the objects that need it, and the rest of the account is copied, instead of failing the whole account.
+- File and folder names that v0.16 stored in URL encoding (`My%20File.txt` for a file that WebDAV clients created as `My File.txt`) are decoded, since v1 takes the stored name literally: clients saw the encoded names and their URLs stopped working. A name keeps its encoding, with a warning, when the folder already holds the decoded one. Servers migrated with 1.1.0 or earlier keep the encoded names; see [File names with percent signs](README.md#file-names-with-percent-signs) for how to recognise and rename them.
+- Blobs that v0.15 wrote without a compression marker, and that are still in a v0.16 deployment upgraded from v0.15, no longer lose their last byte or become unreadable in v1. They are copied whole, and in a shared blob store the final run writes the affected ones again with a marker.
+- Empty files that v0.15 stored in FoundationDB with compression off, which it cannot read back, are copied as empty files instead of being reported as missing and blocking `run --final`.
+- Empty blobs in Azure Blob Storage, which v0.15 wrote for empty files with compression off, are read as empty instead of stopping the migration with HTTP status 416.
+- The answer to copy the blobs no longer rewrites them in place when v1 uses the same blob store as v0.16 (S3, Azure, or a file system store that `--target-path-map` does not move): the store is shared, with a warning.
+- Rollback with `--forward-state` warns about every account that turned on encryption of appended messages in v1 when the server-wide switch was off in v0.16, because the switch stays off.
+- Rollback with `--forward-state` keeps the encryption at rest switch and the DKIM signing domain changed in v1, which v1 stores in another settings object, instead of restoring their original v0.16 values.
+- A process killed while it creates the state database no longer leaves a state directory that later runs refuse.
+- An account whose vacation response moves to the managed Sieve script no longer fails every later run after an interruption during the copy of its scripts, or when its scripts need more than one read.
+- A settings object that v0.16 no longer fills returns to the v1 defaults at the next run, instead of keeping the value an earlier run copied.
+
 ## [1.1.0] - 2026-12-03
 
 ### Changed

@@ -7,6 +7,7 @@
 mod blob;
 mod changes;
 mod error;
+mod files;
 mod global;
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 mod idle;
@@ -26,9 +27,10 @@ use std::{
 use ::registry::schema::structs::{self, DataStore};
 use bytes::Bytes;
 use model::{
-    AccountPointers, AccountRef, BlobHash, ChangeLogRecord, Changes, Collection, Counters,
-    GlobalCategory, GlobalPage, LogCollection, LogRange, Pointer, RecordBatch, RecordPage,
-    RegistryCounter, RegistryEntries, RegistryRecord, ShareNotificationRecord, Source,
+    AccountPointers, AccountRef, BlobHash, BlobMarkers, ChangeLogRecord, Changes, Collection,
+    Counters, GlobalCategory, GlobalPage, LogCollection, LogRange, Pointer, RecordBatch,
+    RecordPage, RegistryCounter, RegistryEntries, RegistryRecord, ShareNotificationRecord, Source,
+    StoredBlob,
 };
 use store::{BlobStore, Store};
 use tokio::{
@@ -36,8 +38,11 @@ use tokio::{
     sync::{Mutex as AsyncMutex, OnceCell},
 };
 
-use crate::open::{OpenError, SCHEMA_VERSION, SourceScope, StoreSchema, open_data_store};
+use crate::open::{
+    OpenError, SCHEMA_VERSION, SourceScope, StoreSchema, V015_SCHEMA_VERSION, open_data_store,
+};
 pub use error::trc_error;
+use files::FileNameIndex;
 use global::{TelemetryConfig, TelemetryStores};
 use idle::IdleSqlite;
 use vacation::VacationScript;
@@ -46,8 +51,14 @@ pub type PathRewrite = Box<dyn Fn(&str) -> String + Send + Sync>;
 
 pub const DEFAULT_REFRESH: Duration = Duration::from_secs(30);
 
+#[derive(Clone)]
+pub struct LegacyV015 {
+    pub blob_store: structs::BlobStore,
+}
+
 pub struct SourceConfig {
     pub data_store: DataStore,
+    pub v015: Option<LegacyV015>,
     pub path_rewrite: Option<PathRewrite>,
     pub refresh_interval: Duration,
 }
@@ -56,6 +67,7 @@ impl SourceConfig {
     pub fn new(data_store: DataStore) -> Self {
         SourceConfig {
             data_store,
+            v015: None,
             path_rewrite: None,
             refresh_interval: DEFAULT_REFRESH,
         }
@@ -87,6 +99,9 @@ pub struct V016Source {
     stores: RwLock<Stores>,
     origin: Origin,
     blob_store: Option<structs::BlobStore>,
+    configured_blob_store: Option<structs::BlobStore>,
+    blob_markers: BlobMarkers,
+    file_names: FileNameIndex,
     refreshed: AsyncMutex<Instant>,
     refresh_interval: Duration,
     telemetry_config: TelemetryConfig,
@@ -121,16 +136,27 @@ impl V016Source {
                 None,
             ),
         };
-        match StoreSchema::read(&data).await? {
-            StoreSchema::V016(SCHEMA_VERSION) | StoreSchema::Missing => {}
-            StoreSchema::V016(version) => {
+        match (StoreSchema::read(&data).await?, &config.v015) {
+            (StoreSchema::V016(SCHEMA_VERSION) | StoreSchema::Missing, None)
+            | (StoreSchema::V016(V015_SCHEMA_VERSION), Some(_)) => {}
+            (StoreSchema::V016(version), Some(_)) => {
+                return Err(OpenError(format!(
+                    "the source holds schema version {version}, not the v0.15 schema version {V015_SCHEMA_VERSION}"
+                )));
+            }
+            (StoreSchema::Missing, Some(_)) => {
+                return Err(OpenError(
+                    "the source holds no schema version; it is not a v0.15 store".into(),
+                ));
+            }
+            (StoreSchema::V016(version), None) => {
                 return Err(OpenError(format!(
                     "the source holds v0.16 schema version {version}, this build reads {SCHEMA_VERSION}"
                 )));
             }
-            StoreSchema::V1(version) => {
+            (StoreSchema::V1(version), _) => {
                 return Err(OpenError(format!(
-                    "the source is a v1 store (schema version {version}), not a v0.16 store"
+                    "the source is a v1 store (schema version {version}), not a v0.15 or v0.16 store"
                 )));
             }
         }
@@ -139,21 +165,32 @@ impl V016Source {
             (_, Some(idle)) => Origin::Idle(idle),
             _ => Origin::Live,
         };
-        let blob_store = blob::blob_store_config(&data)
-            .await
-            .map_err(|err| OpenError(format!("cannot read the blob store settings: {err}")))?
+        let configured_blob_store = match &config.v015 {
+            Some(legacy) => Some(legacy.blob_store.clone()),
+            None => blob::blob_store_config(&data)
+                .await
+                .map_err(|err| OpenError(format!("cannot read the blob store settings: {err}")))?,
+        };
+        let blob_store = configured_blob_store
+            .clone()
             .map(|config_value| blob::rewrite_blob_store(config_value, &config));
         let blob = blob::open_blob_store(blob_store.clone(), &data).await?;
-        let telemetry_config =
+        let telemetry_config = if config.v015.is_some() {
+            TelemetryConfig::disabled()
+        } else {
             TelemetryConfig::read(&data, |store| rewrite_data_store(store, &config))
                 .await
                 .map_err(|err| {
                     OpenError(format!("cannot read the telemetry store settings: {err}"))
-                })?;
+                })?
+        };
         Ok(V016Source {
             stores: RwLock::new(Stores { data, blob }),
             origin,
             blob_store,
+            configured_blob_store,
+            blob_markers: BlobMarkers::Partial,
+            file_names: FileNameIndex::default(),
             refreshed: AsyncMutex::new(Instant::now()),
             refresh_interval: config.refresh_interval,
             telemetry_config,
@@ -176,7 +213,10 @@ impl V016Source {
         Ok(V016Source {
             stores: RwLock::new(Stores { data, blob }),
             origin: Origin::Shared,
+            configured_blob_store: blob_store.clone(),
             blob_store,
+            blob_markers: BlobMarkers::Complete,
+            file_names: FileNameIndex::default(),
             refreshed: AsyncMutex::new(Instant::now()),
             refresh_interval: Duration::ZERO,
             telemetry_config,
@@ -192,7 +232,11 @@ impl V016Source {
             .clone()
     }
 
-    fn blob(&self) -> BlobStore {
+    pub async fn counted_accounts(&self) -> model::Result<Vec<AccountRef>> {
+        principal::accounts(&self.data()).await
+    }
+
+    pub fn blob(&self) -> BlobStore {
         self.stores
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -251,17 +295,33 @@ impl V016Source {
         blob::file_system_paths(self.blob_store.as_ref())
     }
 
+    /// The file system paths of the blob store as the settings name them, each with the path this
+    /// source opened.
+    pub fn file_system_blob_mappings(&self) -> impl Iterator<Item = (&str, &str)> {
+        blob::file_system_paths(self.configured_blob_store.as_ref())
+            .zip(self.file_system_blob_paths())
+    }
+
+    pub fn blobs_in_file_system(&self) -> bool {
+        blob::is_file_system(self.blob_store.as_ref())
+    }
+
     pub async fn configured_file_system_blob_paths(
         config: &SourceConfig,
     ) -> Result<Vec<String>, OpenError> {
-        let data = open_data_store(
-            rewrite_data_store(config.data_store.clone(), config),
-            SourceScope::Full,
-        )
-        .await?;
-        let blob_store = blob::blob_store_config(&data)
-            .await
-            .map_err(|err| OpenError(format!("cannot read the blob store settings: {err}")))?;
+        let blob_store = match &config.v015 {
+            Some(legacy) => Some(legacy.blob_store.clone()),
+            None => {
+                let data = open_data_store(
+                    rewrite_data_store(config.data_store.clone(), config),
+                    SourceScope::Full,
+                )
+                .await?;
+                blob::blob_store_config(&data).await.map_err(|err| {
+                    OpenError(format!("cannot read the blob store settings: {err}"))
+                })?
+            }
+        };
         Ok(blob::file_system_paths(blob_store.as_ref())
             .map(str::to_owned)
             .collect())
@@ -272,9 +332,23 @@ impl V016Source {
     }
 
     async fn read_blob_checked(&self, hash: &BlobHash) -> model::Result<Option<Bytes>> {
+        self.read_blob_with(|blob| async move { blob::read(&blob, hash, self.blob_markers).await })
+            .await
+    }
+
+    async fn read_unmarked_blob(&self, hash: &BlobHash) -> model::Result<Option<StoredBlob>> {
+        self.read_blob_with(|blob| async move { blob::read_unmarked(&blob, hash).await })
+            .await
+    }
+
+    async fn read_blob_with<R, F, Fut>(&self, read: F) -> model::Result<Option<R>>
+    where
+        F: Fn(BlobStore) -> Fut,
+        Fut: Future<Output = model::Result<Option<R>>>,
+    {
         let mut last_error = None;
         for attempt in 1..=BLOB_READ_ATTEMPTS {
-            match blob::read(&self.blob(), hash).await {
+            match read(self.blob()).await {
                 Ok(Some(data)) => return Ok(Some(data)),
                 Ok(None) => last_error = None,
                 Err(err) => last_error = Some(err),
@@ -314,6 +388,7 @@ fn rewrite_data_store(data_store: DataStore, config: &SourceConfig) -> DataStore
 
 impl Source for V016Source {
     fn catch_up(&self) -> impl Future<Output = model::Result<()>> + Send {
+        self.file_names.clear();
         self.refresh(Refresh::Throttled)
     }
 
@@ -360,6 +435,11 @@ impl Source for V016Source {
     ) -> model::Result<Changes> {
         let data = self.data();
         let mut changes = changes::changes(&data, account_id, collection, since).await?;
+        if collection == Collection::FileNode {
+            self.file_names
+                .extend_changes(&data, account_id, &mut changes)
+                .await?;
+        }
         if let (Collection::SieveScript, Changes::Delta(delta)) = (collection, &mut changes)
             && !delta.is_empty()
         {
@@ -406,10 +486,12 @@ impl Source for V016Source {
     ) -> model::Result<RecordPage> {
         let data = self.data();
         let mut page = records::scan(&data, account_id, collection, after, limit).await?;
-        if has_vacation(&page) {
+        self.file_names.decode(&data, account_id, &mut page).await?;
+        if collection == Collection::SieveScript && (after.is_none() || has_vacation(&page)) {
             VacationScript::locate(&data, account_id)
                 .await?
-                .remap_page(&mut page);
+                .remap_scan(&data, account_id, after, &mut page)
+                .await?;
         }
         Ok(page)
     }
@@ -422,7 +504,9 @@ impl Source for V016Source {
     ) -> model::Result<RecordPage> {
         let data = self.data();
         if collection != Collection::SieveScript {
-            return records::read(&data, account_id, collection, ids).await;
+            let mut page = records::read(&data, account_id, collection, ids).await?;
+            self.file_names.decode(&data, account_id, &mut page).await?;
+            return Ok(page);
         }
         let vacation = VacationScript::locate(&data, account_id).await?;
         let mut page =
@@ -438,6 +522,14 @@ impl Source for V016Source {
         limit: usize,
     ) -> model::Result<Vec<ShareNotificationRecord>> {
         changes::share_notifications(&self.data(), account_id, after, limit).await
+    }
+
+    fn blob_markers(&self) -> BlobMarkers {
+        self.blob_markers
+    }
+
+    async fn read_stored_blob(&self, hash: &BlobHash) -> model::Result<Option<StoredBlob>> {
+        self.read_unmarked_blob(hash).await
     }
 
     async fn read_blob(&self, hash: &BlobHash) -> model::Result<Option<Bytes>> {

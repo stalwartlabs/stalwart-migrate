@@ -22,6 +22,7 @@ pub enum SourceScope {
 pub struct OpenError(pub String);
 
 pub const SCHEMA_VERSION: u32 = DATABASE_SCHEMA_VERSION;
+pub const V015_SCHEMA_VERSION: u32 = 5;
 const SCHEMA_KEY: u8 = 0;
 const V1_SYSTEM_SUBSPACE: u8 = SUBSPACE_QUOTA;
 
@@ -83,7 +84,7 @@ pub async fn open_data_store(config: DataStore, scope: SourceScope) -> Result<St
 
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "failed to open the v0.16 store: {}", self.0)
+        write!(f, "failed to open the source store: {}", self.0)
     }
 }
 

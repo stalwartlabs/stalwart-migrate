@@ -1,0 +1,7 @@
+{
+  "global": {
+    "disabled_domains": {
+      "action": "keep"
+    }
+  }
+}

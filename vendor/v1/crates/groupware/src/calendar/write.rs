@@ -29,6 +29,7 @@ use crate::SizeWriter;
 // SPDX-SnippetEnd
 use crate::{
     DestroyArchive, Disposal,
+    cache::GroupwareCache,
     scheduling::{
         ItipError, ItipMessages,
         event_create::{itip_create, itip_unscheduled_update},
@@ -240,13 +241,35 @@ impl EventWriter<'_> {
         self.update_with(stored, ical, if_schedule_tag, itip, UidChange::Refuse)
     }
 
-    pub async fn update_with(
+    pub fn update_with(
+        &self,
+        stored: StoredEvent,
+        ical: ICalendar,
+        if_schedule_tag: Option<u32>,
+        itip: ItipMode,
+        uid_change: UidChange,
+    ) -> impl Future<Output = EventWriteResult<EventWrite>> + Send + '_ {
+        self.update_inner(stored, ical, if_schedule_tag, itip, uid_change, &[])
+    }
+
+    pub fn update_except<'y>(
+        &'y self,
+        stored: StoredEvent,
+        ical: ICalendar,
+        itip: ItipMode,
+        skip: &'y [String],
+    ) -> impl Future<Output = EventWriteResult<EventWrite>> + Send + 'y {
+        self.update_inner(stored, ical, None, itip, UidChange::Refuse, skip)
+    }
+
+    async fn update_inner(
         &self,
         stored: StoredEvent,
         mut ical: ICalendar,
         if_schedule_tag: Option<u32>,
         itip: ItipMode,
         uid_change: UidChange,
+        skip: &[String],
     ) -> EventWriteResult<EventWrite> {
         let server = self.server;
         let access_token = self.access_token;
@@ -264,6 +287,7 @@ impl EventWriter<'_> {
         }
 
         let (uid, component) = validate_ical(&ical)?;
+        let mut changed_uid = None;
         if event.inner.uid.as_str() != uid {
             if uid_change == UidChange::Refuse
                 || itip != ItipMode::Suppress
@@ -274,9 +298,16 @@ impl EventWriter<'_> {
                     resources.format_resource_path_by_parent(document_id, stored.calendar_id),
                 ));
             }
-            for calendar_id in event.inner.names.iter().map(ArchivedDavName::parent_id) {
+            let calendar_ids = event
+                .inner
+                .names
+                .iter()
+                .map(ArchivedDavName::parent_id)
+                .collect::<Vec<_>>();
+            for &calendar_id in &calendar_ids {
                 assert_unique_uid(resources, access_token, account_id, calendar_id, Some(uid))?;
             }
+            changed_uid = Some((uid.to_string(), calendar_ids));
         }
         SupportedComponents::fetch(server, account_id, stored.calendar_id)
             .await?
@@ -504,7 +535,7 @@ impl EventWriter<'_> {
                             None => new_event.schedule_tag = Some(1),
                         }
 
-                        itip_messages = Some(ItipMessages::new(messages));
+                        itip_messages = ItipMessages::new_except(messages, skip);
                     } else {
                         return Err(EventWriteError::TooManyRecipients);
                     }
@@ -636,11 +667,18 @@ impl EventWriter<'_> {
                 .queue(&mut batch)
                 .caused_by(trc::location!())?;
         }
-        let change_id = server
-            .commit_batch(batch)
-            .await
-            .caused_by(trc::location!())?
-            .change_id(account_id, SyncCollection::Calendar);
+        let change_id = match server.commit_batch(batch).await {
+            Ok(assigned_ids) => assigned_ids.change_id(account_id, SyncCollection::Calendar),
+            Err(err) => {
+                return Err(match changed_uid {
+                    Some((uid, calendar_ids)) => {
+                        self.current_uid_conflict(err, &calendar_ids, &uid, Some(document_id), None)
+                            .await
+                    }
+                    None => EventWriteError::Store(err.caused_by(trc::location!())),
+                });
+            }
+        };
 
         Ok(EventWrite::Written(WrittenEvent {
             document_id,
@@ -688,7 +726,16 @@ impl EventWriter<'_> {
         new: NewEvent,
         input: EventCreate,
     ) -> impl Future<Output = EventWriteResult<WrittenEvent>> + Send + '_ {
-        self.create_inner(new, input, None)
+        self.create_inner(new, input, None, &[])
+    }
+
+    pub fn create_except<'y>(
+        &'y self,
+        new: NewEvent,
+        input: EventCreate,
+        skip: &'y [String],
+    ) -> impl Future<Output = EventWriteResult<WrittenEvent>> + Send + 'y {
+        self.create_inner(new, input, None, skip)
     }
 
     pub fn create_replacing(
@@ -698,7 +745,7 @@ impl EventWriter<'_> {
         replaced: EventDeletion,
         delete_path: Option<String>,
     ) -> impl Future<Output = EventWriteResult<WrittenEvent>> + Send + '_ {
-        self.create_inner(new, input, Some((replaced, delete_path)))
+        self.create_inner(new, input, Some((replaced, delete_path)), &[])
     }
 
     async fn create_inner(
@@ -706,6 +753,7 @@ impl EventWriter<'_> {
         new: NewEvent,
         input: EventCreate,
         replaced: Option<(EventDeletion, Option<String>)>,
+        skip: &[String],
     ) -> EventWriteResult<WrittenEvent> {
         let server = self.server;
         let access_token = self.access_token;
@@ -808,7 +856,7 @@ impl EventWriter<'_> {
                         < server.core.groupware.itip_outbound_max_recipients
                     {
                         event.schedule_tag = Some(1);
-                        itip_messages = Some(ItipMessages::new(messages));
+                        itip_messages = ItipMessages::new_except(messages, skip);
                     } else {
                         return Err(EventWriteError::TooManyRecipients);
                     }
@@ -895,6 +943,25 @@ impl EventWriter<'_> {
             event.schedule_tag = replaced.as_ref().and_then(|replaced| replaced.schedule_tag);
         }
         let schedule_tag = event.schedule_tag;
+        let replaced_id = replaced
+            .as_ref()
+            .map(|replaced| replaced.deletion.document_id);
+        let created_name = event
+            .names
+            .first()
+            .map(|name| name.name.clone())
+            .unwrap_or_default();
+        if let Some(replaced) = replaced {
+            Box::pin(self.destroy_into(
+                replaced.deletion,
+                replaced.delete_path,
+                false,
+                &[],
+                Disposal::Discard,
+                &mut batch,
+            ))
+            .await?;
+        }
         let etag = event
             .insert(
                 content,
@@ -911,20 +978,21 @@ impl EventWriter<'_> {
                 .queue(&mut batch)
                 .caused_by(trc::location!())?;
         }
-        if let Some(replaced) = replaced {
-            Box::pin(self.destroy_into(
-                replaced.deletion,
-                replaced.delete_path,
-                false,
-                Disposal::Discard,
-                &mut batch,
-            ))
-            .await?;
-        }
-        let assigned_ids = server
-            .commit_batch(batch)
-            .await
-            .caused_by(trc::location!())?;
+        let assigned_ids = match server.commit_batch(batch).await {
+            Ok(assigned_ids) => assigned_ids,
+            Err(err) => {
+                let (uid, _) = validate_ical(&submitted_ical)?;
+                return Err(self
+                    .current_uid_conflict(
+                        err,
+                        &[calendar_id],
+                        uid,
+                        replaced_id,
+                        Some(&created_name),
+                    )
+                    .await);
+            }
+        };
 
         Ok(WrittenEvent {
             document_id: assigned_ids.slot(slot),
@@ -933,6 +1001,48 @@ impl EventWriter<'_> {
             schedule_tag,
             serves_submitted,
         })
+    }
+
+    async fn current_uid_conflict(
+        &self,
+        err: trc::Error,
+        calendar_ids: &[u32],
+        uid: &str,
+        replaced: Option<u32>,
+        created_name: Option<&str>,
+    ) -> EventWriteError {
+        if err.is_assertion_failure()
+            && let Ok(current) = self
+                .server
+                .fetch_current_groupware_resources(
+                    self.access_token.account_id(),
+                    self.account_id,
+                    SyncCollection::Calendar,
+                )
+                .await
+            && !created_name.is_some_and(|name| {
+                calendar_ids.iter().any(|&calendar_id| {
+                    current
+                        .child_named(calendar_id, name)
+                        .is_some_and(|child_id| Some(child_id) != replaced)
+                })
+            })
+            && let Some(conflict) = calendar_ids.iter().find_map(|&calendar_id| {
+                unique_uid_except(
+                    &current,
+                    self.access_token,
+                    self.account_id,
+                    calendar_id,
+                    uid,
+                    replaced,
+                )
+                .err()
+            })
+        {
+            conflict
+        } else {
+            EventWriteError::Store(err.caused_by(trc::location!()))
+        }
     }
 
     pub async fn prepare_delete(
@@ -1018,12 +1128,32 @@ impl EventWriter<'_> {
         })
     }
 
-    pub async fn delete(
+    pub fn delete(
         &self,
         deletion: EventDeletion,
         if_schedule_tag: Option<u32>,
         itip: ItipMode,
         delete_path: Option<String>,
+    ) -> impl Future<Output = EventWriteResult<()>> + Send + '_ {
+        self.delete_inner(deletion, if_schedule_tag, itip, delete_path, &[])
+    }
+
+    pub fn delete_except<'y>(
+        &'y self,
+        deletion: EventDeletion,
+        itip: ItipMode,
+        skip: &'y [String],
+    ) -> impl Future<Output = EventWriteResult<()>> + Send + 'y {
+        self.delete_inner(deletion, None, itip, None, skip)
+    }
+
+    async fn delete_inner(
+        &self,
+        deletion: EventDeletion,
+        if_schedule_tag: Option<u32>,
+        itip: ItipMode,
+        delete_path: Option<String>,
+        skip: &[String],
     ) -> EventWriteResult<()> {
         if if_schedule_tag.is_some()
             && deletion
@@ -1041,6 +1171,7 @@ impl EventWriter<'_> {
             deletion,
             delete_path,
             self.sends_itip(itip),
+            skip,
             Disposal::Archive,
             &mut batch,
         )
@@ -1057,6 +1188,7 @@ impl EventWriter<'_> {
         deletion: EventDeletion,
         delete_path: Option<String>,
         send_itip: bool,
+        skip: &[String],
         disposal: Disposal,
         batch: &mut BatchBuilder,
     ) -> EventWriteResult<()> {
@@ -1101,6 +1233,7 @@ impl EventWriter<'_> {
                 &mut AlarmTasks::None,
                 delete_path,
                 send_itip,
+                skip,
                 &mut DefaultAlertsResolver::default(),
                 &ContainerCleanup::empty(Collection::CalendarEvent),
                 disposal,

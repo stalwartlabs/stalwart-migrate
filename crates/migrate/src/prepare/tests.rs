@@ -7,13 +7,16 @@
 use std::io::{self, BufRead, Write};
 
 use mapping::{
-    Answers, Instance, Mapping, ObjectKey, Options, Outcome, SourceObject, TargetObject,
+    Answers, DefaultDomain, Instance, Mapping, ObjectKey, Options, Origin, Outcome, Singletons,
+    SourceObject, TargetObject, ToolQuestions,
 };
 use model::RegistryKey;
 use serde_json::json;
 
+use crate::orchestrator::SourceVersion;
+
 use super::{
-    Confirmation, OSS_BUILD_NOTICE, Prepare, Prepared, Terminal, load_answers, summary,
+    Confirmation, OSS_BUILD_NOTICE, Objects, Prepare, Prepared, Terminal, load_answers, summary,
     write_outputs,
 };
 
@@ -61,7 +64,8 @@ fn interactive_prepare_answers_every_question() {
     let prepare = Prepare {
         mapping: &mapping,
         options: Options::default(),
-        objects: objects(),
+        version: SourceVersion::V016,
+        objects: Objects::Listed(objects()),
         unreadable: Vec::new(),
     };
     let mut answers = Answers::default();
@@ -106,7 +110,8 @@ fn closed_input_is_an_error() {
     let prepare = Prepare {
         mapping: &mapping,
         options: Options::default(),
-        objects: objects(),
+        version: SourceVersion::V016,
+        objects: Objects::Listed(objects()),
         unreadable: Vec::new(),
     };
     let mut terminal = Scripted {
@@ -129,7 +134,9 @@ fn missing_answers_file_is_empty() {
 // The plan names the spam model overwrite only when the v1 blob store is external.
 #[test]
 fn external_blob_store_announces_the_spam_model_overwrite() {
-    let prepared = |backend: &str| Prepared {
+    let prepared = |version: SourceVersion, backend: &str| Prepared {
+        version,
+        issues: Vec::new(),
         outcome: Outcome {
             objects: vec![TargetObject {
                 source: ObjectKey::new("BlobStore", Instance::Singleton),
@@ -142,7 +149,7 @@ fn external_blob_store_announces_the_spam_model_overwrite() {
         unreadable: Vec::new(),
         answered: 0,
     };
-    let text = summary(&prepared("S3"));
+    let text = summary(&prepared(SourceVersion::V016, "S3"));
     assert!(
         text.contains("overwrites the spam classifier and trainer models under their fixed keys in the external S3 blob store"),
         "{text}"
@@ -151,13 +158,23 @@ fn external_blob_store_announces_the_spam_model_overwrite() {
         text.contains("a later rollback into this blob store refuses to start unless it is told to write the v0.16 model back (--allow-shared-deletes) or to keep the v1 model (--keep-v1-spam-model)"),
         "{text}"
     );
-    assert!(!summary(&prepared("Default")).contains("spam"));
+    assert!(!summary(&prepared(SourceVersion::V016, "Default")).contains("spam"));
+    let text = summary(&prepared(SourceVersion::V015, "S3"));
+    assert!(text.contains("in the external S3 blob store"), "{text}");
+    assert!(
+        text.contains("v0.15 uses the same keys and cannot read the v1 format; if v0.15 is started again, its spam classifier stays off until a new model is trained"),
+        "{text}"
+    );
+    assert!(!text.contains("rollback"), "{text}");
+    assert!(!summary(&prepared(SourceVersion::V015, "Default")).contains("spam"));
 }
 
 // Only the build without the enterprise feature warns that the official binaries cannot open its store.
 #[test]
 fn summary_warns_about_the_store_of_the_open_source_build() {
     let prepared = Prepared {
+        version: SourceVersion::V016,
+        issues: Vec::new(),
         outcome: Outcome::default(),
         problems: Vec::new(),
         unreadable: Vec::new(),
@@ -176,7 +193,8 @@ fn unreadable_entries_are_warnings() {
     let prepare = Prepare {
         mapping: &mapping,
         options: Options::default(),
-        objects: objects(),
+        version: SourceVersion::V016,
+        objects: Objects::Listed(objects()),
         unreadable: vec![
             RegistryKey::singleton("MtaHook"),
             RegistryKey::new("WebHook", 7),
@@ -207,4 +225,46 @@ fn unreadable_entries_are_warnings() {
     let report = std::fs::read_to_string(dir.path().join(super::REPORT_FILE)).expect("report");
     assert!(report.contains("also ignored by v0.16.27"), "{report}");
     assert!(report.contains("\n  MtaHook\n  WebHook/7\n"), "{report}");
+}
+
+// The default domain is asked again until it is a domain, and an edited answer that is not one blocks the run
+#[test]
+fn the_default_domain_must_be_a_domain() {
+    let mapping = Mapping::embedded().expect("mapping");
+    let prepare = Prepare {
+        mapping: &mapping,
+        options: Options {
+            origin: Origin::V015 {
+                default_domain: Some(DefaultDomain {
+                    names: vec!["alice".into()],
+                    suggested: None,
+                }),
+            },
+            tool_questions: ToolQuestions::Skip,
+            singletons: Singletons::AsGiven,
+            ..Options::default()
+        },
+        version: SourceVersion::V015,
+        objects: Objects::Listed(Vec::new()),
+        unreadable: Vec::new(),
+    };
+    let mut input = b"nonsense\nexample.org\n".to_vec();
+    input.extend(script());
+    let mut terminal = Scripted {
+        input: &input,
+        output: Vec::new(),
+        secrets: 0,
+    };
+    let mut answers = Answers::default();
+    let (prepared, _) = prepare
+        .interactive(&mut answers, &mut terminal)
+        .expect("prepare");
+    let output = String::from_utf8(terminal.output).expect("utf8");
+    assert!(prepared.is_complete(), "{:?}\n{output}", prepared.problems);
+    assert!(output.contains(super::NOT_A_DOMAIN), "{output}");
+    assert_eq!(super::default_domain(&answers), Some("example.org"));
+
+    let edited = Answers::parse("version = 1\n[global.default_domain]\ndomain = \"nonsense\"\n")
+        .expect("answers");
+    assert!(!prepare.validate(&edited).is_complete());
 }

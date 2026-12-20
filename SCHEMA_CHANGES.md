@@ -1,14 +1,14 @@
-# Schema changes: v0.16 to v1.2.3
+# Schema changes: v0.16 to v1.3.1
 
 Scope: structural differences between the Stalwart v0.16.27 and v1 configuration schemas. For the meaning of each setting, see the Stalwart documentation.
 
 ## 0. Method and legend
 
-- Baseline: the v0.16.27 schema. Target: the v1.2.3 schema (Enterprise edition; the open-source edition omits the enterprise items listed in 1.3). The changes v1.0.1, v1.0.2 and v1.0.3 made to v1.0.0 are summarized in 1.7 and 1.8 and included in the tables below; the changes of v1.1 and v1.2 are summarized in 1.9.
+- Baseline: the v0.16.27 schema. Target: the v1.3.1 schema (Enterprise edition; the open-source edition omits the enterprise items listed in 1.3). The changes v1.0.1, v1.0.2 and v1.0.3 made to v1.0.0 are summarized in 1.7 and 1.8 and included in the tables below; the changes of v1.1 and v1.2 are summarized in 1.9 and those of v1.3 in 1.10.
 - Both schemas were compared structurally (objects, properties, flags, variants and group variants), together with the numeric id lists, the permissions and the telemetry definitions. Every rename was confirmed against the history of the schema.
 - The compiled v0.16.27 schema omits the 14 `_reserved_*` `Locale` placeholders that the v0.16 source schema still defines; the `Locale` counts in this document include them (see section 4).
-- Most renames keep the same description text. The following 18 were matched even though the description changed: `address->host`, `addresses->hosts`, `brokers->hosts`, `apiKey->apiKeyId`, `apiUser->username`, `secretId->accessKeyId`, `secretApiKey->secret`, `autoUpdateFrequency->autoUpdateInterval`, `trainFrequency->trainInterval`, `concurrency->maxConcurrentRequests`, `maxConcurrent->maxConcurrentConnections`, `maxRequestRate->rateLimit`, `maxRetries->maxPolls`, `timeout->connectTimeout`, `dnsRbl->spamLookup`, `logoUrl->logo`, `requireAudience->acceptedAudiences`, `SenderAuth.dkimSignDomain` (moved). Removals that have no rename (`accessKey`/`sasToken` of Azure, `email`, `secret`, `threadPoolSize`, `useXForwarded`, OIDC provider fields, ...) are classified as restructured or removed in 3.2 and 3.4.
-- Schema snapshots: `mapping/schema/v0.16.27.json.gz` (v0.16.27) and `mapping/schema/v1.json.gz` / `v1_oss.json.gz` (v1.2.3 Enterprise and open-source editions, `resources/schema` of the v1.2.3 sources). The schema comparison over the snapshots gives 178 removed and 291 added properties in schemas present in both versions and 10 type changes in shared property names; a completeness check verifies that `mapping/v016_to_v1.toml` covers every removal, type change and changed default.
+- Most renames keep the same description text. The following 17 were matched even though the description changed: `address->host`, `addresses->hosts`, `brokers->hosts`, `apiKey->apiKeyId`, `apiUser->username`, `secretId->accessKeyId`, `secretApiKey->secret`, `autoUpdateFrequency->autoUpdateInterval`, `trainFrequency->trainInterval`, `concurrency->maxConcurrentRequests`, `maxConcurrent->maxConcurrentConnections`, `maxRequestRate->rateLimit`, `maxRetries->maxPolls`, `timeout->connectTimeout`, `dnsRbl->spamLookup`, `requireAudience->acceptedAudiences`, `SenderAuth.dkimSignDomain` and `Enterprise.logoUrl` (moved). Removals that have no rename (`accessKey`/`sasToken` of Azure, `email`, `secret`, `threadPoolSize`, `useXForwarded`, OIDC provider fields, ...) are classified as restructured or removed in 3.2 and 3.4.
+- Schema snapshots: `mapping/schema/v0.16.27.json.gz` (v0.16.27) and `mapping/schema/v1.json.gz` / `v1_oss.json.gz` (v1.3.1 Enterprise and open-source editions, `resources/schema` of the v1.3.1 sources). The schema comparison over the snapshots gives 185 removed and 336 added properties in schemas present in both versions and 11 type changes in shared property names; a completeness check verifies that `mapping/v016_to_v1.toml` covers every removal, type change and changed default.
 - Names are JMAP/registry property names (camelCase). Rust struct fields are snake_case of the same name.
 - Rename confidence: **[C]** confirmed (the old field was removed and the new one added in the same change with identical type/flags/default, or the change is explicit); **[L]** likely (shape matches, semantics shifted or only inferred); **[U]** uncertain (do not map automatically without review).
 - `T|null` = nullable, `T[]` = list, `K[V]` = map. `(E)` = enterprise-only.
@@ -122,6 +122,26 @@ The storage format is unchanged. Ids were appended only (objects 124 -> 130, pro
 - Appended fields: `Authentication.maxPasskeys`, `Cache.exchange`, `Calendar.shareFreeBusy`, `DkimManagementProperties.rsaKeySize`, `DnsManagementProperties.allowSubdomainSigning`, `Imap.enableCompression/compressionLevel`, `Jmap.maxSignatureSize`, `LdapDirectory.tlsSettings`, `MySqlStore.tlsSettings`, `PostgreSqlStore.tlsSettings/responseTimeout`, `NetworkListener.tlsClientAuth`, `ReportSettings.maxInboundReportEntries`, `Sharing.listMailingLists`, `SpamSettings.qrCodeScan/qrCodeFetchRemote/qrCodeMaxImages/qrCodeMaxImageSize`, `TaskCalendarItipContents.fromName`, `TaskRestoreArchivedItem.name`.
 - Events `auth.unavailable`, `cache.swap-skip`, `imap.compress`, `store.foundationdb-cluster-opened`, `store.keep-error`, `store.data-store-backed-up`, `store.blob-mirror-down`, `store.blob-mirror-up`, `store.blob-mirror-timeout`, `store.blob-mirror-repair`, `store.blob-mirror-lost`; metrics `store.blob-mirror-down`, `store.blob-mirror-timeout`, `store.blob-mirror-lost`.
 
+### 1.10 Changes in v1.3 (up to v1.3.1)
+
+The schema version and the archived data types are unchanged. Permissions 684 -> 732, events +12. v1.3 adds two things to the store outside the schema:
+
+- A configuration version (`System` subspace). At its first start on a store without it, v1.3 moves retired settings (relay user name and secret, logos) to their new fields, purges custom calendar templates and records version 1; it refuses a store with a higher version. The tool writes converted settings in their v1.3 form and records version 1 when it prepares the target.
+- Uniqueness claims: index entries under the parent (mailbox, calendar, address book or folder) that hold the document owning a mailbox name, file name, DAV resource name or iCalendar/vCard UID. v0.16 did not enforce them, so when several documents share a name or UID, all are copied and the first one written holds the claim. v1.3 does not backfill claims for stores written by earlier versions either.
+
+Its schema changes:
+
+- Branding: new singleton `Branding` and the fields `Domain.branding: Brand` and `Tenant.branding: ManagedBrand` (E) replace `Enterprise.logo` (v0.16 `logoUrl`), `Domain.logo` and `Tenant.logo`. Conversion: `logoUrl` moves to `Branding.logo`; transform `brand_logo` moves the domain and tenant logos to `branding.logo`. A logo over 350000 bytes drops as invalid, as in the v1.3 upgrade. Reverse: the logos return to the three fields and the rest of the branding drops.
+- Alerts: `Alert.emailAlert: AlertEmail` {`Disabled`, `Enabled@AlertEmailProperties`} is replaced by `channel: AlertChannel` {`Disabled`, `Email@AlertEmailProperties`, `Sms`, `Telegram`, `Matrix`, `Webhook`, `Ntfy`, `Gotify`, `PagerDuty`, `WhatsApp`, `Slack`}. Conversion: transform `alert_channel` maps `Enabled` to `Email`. Reverse: `Email` returns to `Enabled`; every other channel drops and the alert comes back with email notifications disabled.
+- Calendar emails and pages: `CalendarAlarm.template`, `CalendarScheduling.emailTemplate` and `CalendarScheduling.httpRsvpTemplate` are removed, since branding styles these emails and pages. `CalendarScheduling.httpRsvpUrl` is removed: RSVP links are `<publicUrl>/rsvp`, with the new `publicUrl` defaulting to the public URL or default host name of the server. All four drop with a warning when set.
+- Bookings, polls and video meetings: new objects `Booking`, `BookingPage`, `BookingProfile`, `BookingSlot`, `Poll`, `PollResponse`, `PublicOptOut`, `VideoProvider` and `MessagingGateway`, the tasks `BookingMessage`, `BookingTimeout` and `PollMessage`, 36 new `CalendarScheduling` fields, `Calendar.maxBookingPages/maxPolls`, `CalendarSettings.defaultVideoProviderId/pollDefaults`, `DataRetention.holdBookingsFor/holdPollsFor`, `Domain.publicHostname`, `Tenant.defaultVideoProviderId`, `StorageQuota` `maxBookingPages`, `maxPolls` and `TenantStorageQuota` `maxVideoProviders`. v1.3 generates `CalendarScheduling.publicLinkKey` at its first start. Reverse: none of them has a v0.16 equivalent and they drop.
+- Tenants: `SystemSettings.tenantTrustedDestinations` (E) lists the private addresses, networks and host names that DNS servers, ACME providers, OpenID Connect directories, video providers and branding images owned by a tenant may connect to. It replaces `OidcDirectory.trustedProvider` (v1.0.1), which v0.16 did not have.
+- Domains: v1.3 enforces `Domain.enable` (v0.16 `isEnabled`, which v0.16 stored but ignored). Conversion: the question `disabled_domains` decides whether disabled domains are written as enabled (recommended) or stay disabled, and each one is reported with a warning. Reverse: the v1 value is copied.
+- Applications: v1.3 reserves the URL prefixes `book`, `poll`, `video` and `rsvp`. Conversion: transform `app_url_prefix` copies `Application.urlPrefix` unchanged and reports each reserved prefix with a warning.
+- Defaults: `Calendar.maxAttendees` 20 -> 100, which inherits the v1 default.
+- Types: `OAuthClient.logo` has the new `image` format (same value); `MailRuleActions.copyTo/moveTo` hold mailbox ids (no v0.16 equivalent).
+- Permissions: `calendarBookingPublish`, `calendarPollPublicLink`, `calendarPollInvite`, `sysBooking*`, `sysPoll*` and the read permissions of `sysVideoProvider*` are user and group defaults; `calendarBookingManageTemplates` and `sysVideoProvider*` are tenant administrator defaults; `sysBranding*`, `sysMessagingGateway*`, `sysPublicOptOut*` and the three task permissions are administrator defaults. The default roles get them (section 5).
+
 ## 2. Objects
 
 ### 2.1 New objects (registry objects/singletons)
@@ -230,7 +250,6 @@ All identical in type and default unless the last column says otherwise.
 | DnsServerWebSupport | apiKey | apiKeyId | String | C |  |
 | Domain | isEnabled | enable | Boolean | C |  |
 | EmailAlias | enabled | enable | Boolean | C |  |
-| Enterprise | logoUrl | logo | Uri\|null -> String\|null | L | type Uri\|null -> String\|null; v1 accepts a URL or a base64-encoded image |
 | HttpLookup | refresh | refreshInterval | Duration | C |  |
 | Imap | maxConcurrent | maxConcurrentConnections | UnsignedInt\|null | C |  |
 | Imap | maxRequestRate | rateLimit | Rate\|null | C |  |
@@ -301,7 +320,9 @@ Pattern notes: the DNS provider key renames apply to the matching `DnsServer*` g
 | `LdapDirectory` | `filterMailbox` | `filterRecipient` (same default), + `urlFailover: Uri[]` (E) | C |
 | `Search` | `indexTracingFields: SearchTracingField[]` (E); `indexEmailFields`/`indexCalendarFields`/`indexContactFields` could contain `receivedAt, sentAt, size, hasAttachment` / `start, uid` / `uid` | `indexTracingFields` removed; those variants removed from the three enums (defaults shortened accordingly) | removed |
 | `AcmeProvider` | `description`: `server-set`, `no-store`, `hide:ui` (computed, not stored) | `description`: stored, trimmed, text-indexed (`index-text-as-text`); new server-set `accountHashPrefix: Uri\|null`, `issuerDomainNames: String[]`, `caaIdentities: String[]` | C |
-| `Enterprise` | `logoUrl: Uri\|null` (E, trim) | `logo: String\|null` (E): URL or base64 image | L |
+| `Enterprise` | `logoUrl: Uri\|null` (E, trim) | `Branding.logo: Image\|null` (E): URL or base64 image (v1.3, see 1.10) | L |
+| `Domain`, `Tenant` | `logo: String\|null` (E) | `branding.logo: Image\|null` (E) (v1.3, see 1.10) | C |
+| `Alert` | `emailAlert: AlertEmail` | `channel: AlertChannel` (v1.3, see 1.10) | C |
 | `Metric` (packed) | no node | + `nodeId: UnsignedInt` (0) via `MetricBase` (and filter/column in `Metric` list) | added |
 | `UserAccount`, `AccountSettings` | `encryptionAtRest`: `Aes128`/`Aes256`/`Aes256Gcm`/`ChaCha20Poly1305` `@EncryptionSettings{publicKey, encryptOnAppend, allowSpamTraining}` | `Enabled@EncryptionSettings` + `headerProtection` (operator choice, question `encryption_at_rest`: `noConfidentiality` like new v1 settings, or `none` like v0.16); v1 selects the cipher from the key, so `Aes256Gcm`/`ChaCha20Poly1305` with an S/MIME key set `PublicKey.authenticatedEncryption`; `encryptOnAppend` is cleared when `Email.encryptOnAppend` was off. Reverse: `Enabled` -> `Aes256Gcm` for an S/MIME key with `authenticatedEncryption`, `Aes256` otherwise; `headerProtection` dropped | C |
 | `Email` | `encryptAtRest: Boolean` (true), `encryptOnAppend: Boolean` (false) | `encryptAtRest` -> `Encryption.atRestEnable`; `encryptOnAppend` folded into each account's `encryptOnAppend`. Reverse: `Email.encryptOnAppend` is set when an account has `encryptOnAppend` | C |
@@ -412,6 +433,10 @@ Fields of objects that still exist in v1. Fields that only moved to a parent cla
 | AiModel | url | `Uri` | moved to `AiModelCommon.url` (now `Uri\|null`) |
 | AzureStore | accessKey | `SecretKeyOptional` | -> `auth` = `SharedKey{accountKey}` [L] |
 | AzureStore | sasToken | `SecretKeyOptional` | -> `auth` = `SasToken{sasToken}` [L] |
+| CalendarAlarm | template | `Text\|null` | no equivalent (v1.3, see 1.10) |
+| CalendarScheduling | emailTemplate | `Text\|null` | no equivalent (v1.3, see 1.10) |
+| CalendarScheduling | httpRsvpTemplate | `Text\|null` | no equivalent (v1.3, see 1.10) |
+| CalendarScheduling | httpRsvpUrl | `Uri\|null` | no equivalent; see `publicUrl` (v1.3, see 1.10) |
 | DmarcReportSettings | aggregateSubject | `Expression`, default `"'DMARC Aggregate Report'"` | no equivalent (aggregate report subject no longer configurable) |
 | DnsServerCloudflare | email | `String\|null` | retired stored field in v0.16 (deprecated, `no-store`) |
 | DnsServerDnsimple | secret | `SecretKey` | retired stored field in v0.16 (deprecated); live field is `token` |
@@ -448,7 +473,8 @@ Includes renames whose type also changed.
 | ReportSettings.inboundReportMaxSize | `Integer` | `Size` | renamed to `maxInboundReportSize` |
 | DnsServerBluecatV2/Cpanel/Plesk.baseUrl | `String` | `Uri` | renamed to `url` |
 | DnsServerPowerDns/UltraDns.endpoint | `String\|null` | `Uri\|null` | renamed to `url` |
-| Enterprise.logoUrl | `Uri\|null` | `String\|null` | renamed to `logo` |
+| Enterprise.logoUrl | `Uri\|null` | `Image\|null` | moved to `Branding.logo` |
+| OAuthClient.logo | `String\|null` | `Image\|null` | editor hint only (stored as String) |
 | OidcDirectory.requireAudience | `String\|null` | `String[]` | renamed to `acceptedAudiences` [L] |
 | AiModel.url | `Uri` | `Uri\|null` | now on `AiModelCommon` |
 | AiModel.temperature | `Float (0..1, default 0.7)` | `Float\|null (0..2, no default)` | now on `AiModelGenerative` |
@@ -460,6 +486,7 @@ Defaults only (renames with a default change are in 3.1). `system('report_domain
 
 | Object.field | Old default | New default |
 |---|---|---|
+| Calendar.maxAttendees | `20` | `100` (v1.3) |
 | Cache.contacts | `"10mb"` | `"32mb"` |
 | Cache.dnsIpv4 | `"5mb"` | `"2mb"` |
 | Cache.dnsIpv6 | `"5mb"` | `"1mb"` |
@@ -602,6 +629,8 @@ Added (38): `imapMetadataGet`, `imapMetadataSet`, `imapMetadataPrivate`, `jmapMe
 The conversion grants new permissions in three ways (transform `permissions`, see `mapping/v016_to_v1.toml`): the roles listed in `Authentication.default{User,Group,Tenant,Admin}RoleIds` are completed to the v1.0.3 defaults of their kind with the permissions a role seeded by v0.16.0 lacks (the new ones plus `jmapFileNodeCopy` and `scimAccess`, added in v0.16.6 and v0.16.20); every role or permission list that enables `authenticate` gets `sysOAuthGrantGet/Query/Destroy`; and, when the `new_permissions` question is answered `grant`, the `[permission_grants]` rules add a new permission next to the v0.16 one it extends.
 
 Enterprise flag added: `interactAi`, `Live.tracing`, `Live.metrics`, `Scim.access`. Roles that stored a removed permission lose it; roles carry permission names/ids that must be translated through names (ids in 1.1).
+
+Roles and tenants: v1, like v0.16, rejects a reference from an object of a tenant to a role outside that tenant when the object is written, but both resolve such a reference at run time, and v0.16 stores can hold one after a tenant was changed. The conversion gives each tenant its own copy of the role and of the roles it inherits from, with ids in `1 << 30 .. 1 << 31` derived from the role and the tenant (role ids are 32 bits wide at run time), and leaves out permissions that no user, group or tenant default role holds. In the open-source edition, which has no `memberTenantId`, the variant `Admin` of `UserRoles` always means the system administrator, so a tenant `Admin` becomes `User`, and the effective permissions of every former member of a tenant are limited to the user defaults that the tenant allowed, through `disabledPermissions`.
 
 ## 6. Telemetry schema
 

@@ -24,7 +24,7 @@ use model::{
     AccountPointers, AccountRef, BlobHash, ChangeBounds, ChangeLogRecord, Changes, Collection,
     Counters, GlobalCategory, GlobalPage, InternalReportRecord, LogCollection, LogRange,
     QuotaUsage, RecordPage, RegistryCounter, RegistryEntries, RegistryKey, RegistryRecord,
-    ShareNotificationRecord, Source,
+    ShareNotificationRecord, Source, StoredBlob,
 };
 use store::{BlobStore, Store, write::blob_codec::BlobKeyring};
 use tokio::sync::OnceCell;
@@ -32,12 +32,13 @@ use tokio::sync::OnceCell;
 pub use error::{OpenError, trc_error};
 pub use global::{is_derived_task_id, is_singleton_task, is_singleton_task_id, singleton_task_id};
 pub use registry::{
+    clear_generated_on_start as clear_registry_generated_on_start,
     expired_at as registry_object_expired_at, expired_sample_at as registry_sample_expired_at,
     expires_on_start as registry_object_expires_on_start,
     is_certificate as registry_object_is_certificate, is_stored as registry_object_is_stored,
     refreshed_on_start as registry_object_refreshed_on_start,
 };
-pub use schema::StoreSchema;
+pub use schema::{ConfigState, StoreSchema, config_state};
 
 pub type PathRewrite = Box<dyn Fn(&str) -> String + Send + Sync>;
 
@@ -306,6 +307,10 @@ impl Source for V1Source {
 
     async fn read_blob(&self, hash: &BlobHash) -> model::Result<Option<Bytes>> {
         blob::read(self.blob_store().await?, self.blob_keys().await?, hash).await
+    }
+
+    async fn read_stored_blob(&self, hash: &BlobHash) -> model::Result<Option<StoredBlob>> {
+        blob::read_stored(self.blob_store().await?, self.blob_keys().await?, hash).await
     }
 
     async fn blobs_exist(&self, hashes: &[BlobHash]) -> model::Result<Vec<bool>> {

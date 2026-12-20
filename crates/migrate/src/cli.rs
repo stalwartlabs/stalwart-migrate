@@ -29,7 +29,7 @@ const CONCURRENCY_PER_CPU: usize = 4;
 #[command(
     name = "stalwart-migrate",
     version,
-    about = "Migrate a Stalwart v0.16 deployment to v1.0"
+    about = "Migrate a Stalwart v0.15 or v0.16 deployment to v1"
 )]
 pub struct Cli {
     #[arg(help = "Log format: auto (text on a terminal, JSON lines otherwise), text or json", long, value_enum, default_value_t = LogFormat::Auto, global = true)]
@@ -44,11 +44,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    #[command(about = "Review the v0.16 settings interactively and record the answers")]
+    #[command(about = "Review the source settings interactively and record the answers")]
     Prepare(PrepareArgs),
-    #[command(about = "Copy v0.16 into v1; incremental, resumable, and final with --final")]
+    #[command(
+        about = "Copy v0.15 or v0.16 into v1; incremental, resumable, and final with --final"
+    )]
     Run(RunArgs),
-    #[command(about = "Compare the v0.16 and v1 stores")]
+    #[command(about = "Compare the source and v1 stores")]
     Verify(VerifyArgs),
     #[command(about = "Show the progress of the migration")]
     Status(StatusArgs),
@@ -121,6 +123,23 @@ impl SourceArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct LegacyArgs {
+    #[arg(
+        help = "v0.15 sources only: JSON file that defines the blob store of the v0.15 server, in the format of the v0.16 BlobStore object; needed when the export does not describe it",
+        long,
+        value_name = "FILE"
+    )]
+    pub v015_blob_store: Option<PathBuf>,
+
+    #[arg(
+        help = "v0.15 sources only: export written by `migrate_v016.py convert`, which holds the DKIM keys, the default host name and the blob store definition",
+        long,
+        value_name = "FILE"
+    )]
+    pub v015_export: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
 pub struct TuningArgs {
     #[arg(
         help = "Number of write slots: the maximum number of accounts copied at once and of batches in flight (default 4 per CPU)",
@@ -151,7 +170,7 @@ pub struct TuningArgs {
     pub fdb_txn_bytes: u64,
 
     #[arg(
-        help = "Global rate limit on source reads, to protect a live v0.16 server",
+        help = "Global rate limit on source reads, to protect a live source server",
         long
     )]
     pub max_ops_per_sec: Option<NonZeroU32>,
@@ -240,6 +259,16 @@ pub struct PrepareArgs {
     pub source: SourceArgs,
 
     #[command(flatten)]
+    pub legacy: LegacyArgs,
+
+    #[arg(
+        help = "The --target-path-map that run will get; needed to copy a file system blob store to another directory, which prepare then asks about",
+        long = "target-path-map",
+        value_name = "FROM=TO"
+    )]
+    pub target_path_map: Vec<PathMapping>,
+
+    #[command(flatten)]
     pub state: StateArgs,
 
     #[arg(
@@ -253,6 +282,9 @@ pub struct PrepareArgs {
 pub struct RunArgs {
     #[command(flatten)]
     pub source: SourceArgs,
+
+    #[command(flatten)]
+    pub legacy: LegacyArgs,
 
     #[arg(
         help = "Configuration file (config.json) that defines the new, empty v1 data store",
@@ -285,13 +317,13 @@ pub struct RunArgs {
     pub owner: Option<Owner>,
 
     #[arg(
-        help = "Final run: v0.16 must be stopped; copies the last changes and the final-run categories, finalizes and verifies the target",
+        help = "Final run: the source server must be stopped; copies the last changes and the final-run categories, finalizes and verifies the target",
         long = "final"
     )]
     pub final_run: bool,
 
     #[arg(
-        help = "Confirm in advance that every v0.16 node is stopped (needed without a terminal)",
+        help = "Confirm in advance that every source node is stopped (needed without a terminal)",
         long
     )]
     pub yes: bool,
@@ -328,6 +360,9 @@ pub struct RunArgs {
 pub struct VerifyArgs {
     #[command(flatten)]
     pub source: SourceArgs,
+
+    #[command(flatten)]
+    pub legacy: LegacyArgs,
 
     #[arg(
         help = "Configuration file (config.json) of the v1 data store",

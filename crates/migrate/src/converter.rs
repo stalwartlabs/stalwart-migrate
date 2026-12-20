@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use std::collections::hash_map::Entry as MapEntry;
+use std::{collections::hash_map::Entry as MapEntry, mem};
 
 use mapping::{
     Answers, Change, Direction, Entry, Instance, Level, Mapping, ObjectKey, Options, Outcome,
@@ -24,8 +24,8 @@ use crate::{
 use serde_json::{Map, Value};
 
 use source_v1::{
-    registry_object_expired_at, registry_object_is_certificate, registry_object_is_stored,
-    singleton_task_id,
+    clear_registry_generated_on_start, registry_object_expired_at, registry_object_is_certificate,
+    registry_object_is_stored, singleton_task_id,
 };
 use state::ContentHash;
 
@@ -88,6 +88,10 @@ enum Unconverted {
 
 const NO_FORWARD_STATE: &str = "rollback without --forward-state: settings the migration dropped or could not write to v1 cannot be restored; pass the migration's --state as --forward-state to restore their original v0.16 objects";
 const NOT_RESTORED_DELETED: &str = "not restored from the --forward-state: the migration wrote this object to v1 before and it was deleted there";
+const EMAIL_OBJECT: &str = "x:Email";
+const DOMAIN_OBJECT: &str = "x:Domain";
+const ENCRYPTION_AT_REST: &str = "encryptionAtRest";
+const ENCRYPT_ON_APPEND: &str = "encryptOnAppend";
 const RESTORED: &str = "the migration did not copy this object to v1; its original v0.16 object was restored from the --forward-state";
 
 impl MappingConverter {
@@ -302,16 +306,16 @@ pub fn object_category(object: &str) -> Category {
     .unwrap_or(Category::Settings)
 }
 
-fn with_placeholders(
+fn with_converted<'x>(
     restored: &Value,
     converted: &Value,
-    properties: &Map<String, Value>,
+    properties: impl Iterator<Item = &'x str>,
 ) -> Value {
     let mut json = restored.clone();
     if let Value::Object(map) = &mut json {
-        for name in properties.keys() {
+        for name in properties {
             match converted.get(name) {
-                Some(placeholder) => map.insert(name.clone(), placeholder.clone()),
+                Some(value) => map.insert(name.to_string(), value.clone()),
                 None => map.remove(name),
             };
         }
@@ -344,6 +348,62 @@ pub fn outcome_problems(mapping: &Mapping, answers: &Answers, outcome: &Outcome)
 fn drops_task(entry: &Entry) -> bool {
     matches!(entry.change, Change::Dangling { .. })
         && object_category(&entry.key.object) == Category::Tasks
+}
+
+fn encrypts_appended(value: &Value) -> bool {
+    value.get(ENCRYPT_ON_APPEND).and_then(Value::as_bool) == Some(true)
+}
+
+fn append_encryption_stays_off(records: &[ConvertedRecord]) -> bool {
+    registry_key(&ObjectKey::singleton(EMAIL_OBJECT)).is_some_and(|email| {
+        records.iter().any(|converted| {
+            converted.source == email && !encrypts_appended(&converted.record.json)
+        })
+    })
+}
+
+fn append_encryption_turned_on(
+    objects: &[TargetObject],
+    cycles: &FxHashMap<&ObjectKey, &Map<String, Value>>,
+) -> Vec<Issue> {
+    let email = ObjectKey::singleton(EMAIL_OBJECT);
+    if !objects
+        .iter()
+        .any(|object| object.key == email && encrypts_appended(&object.value))
+    {
+        return Vec::new();
+    }
+    let domains: FxHashMap<&Instance, &str> = objects
+        .iter()
+        .filter(|object| &*object.key.object == DOMAIN_OBJECT)
+        .filter_map(|object| Some((&object.key.instance, object.value.get("name")?.as_str()?)))
+        .collect();
+    objects
+        .iter()
+        .filter(|object| {
+            cycles
+                .get(&object.key)
+                .and_then(|properties| properties.get(ENCRYPTION_AT_REST))
+                .or_else(|| object.value.get(ENCRYPTION_AT_REST))
+                .is_some_and(encrypts_appended)
+        })
+        .filter_map(|object| {
+            let text = |property| object.value.get(property).and_then(Value::as_str);
+            let name = text("name").unwrap_or_default();
+            let domain = text("domainId")
+                .and_then(Instance::parse_reference)
+                .and_then(|domain| domains.get(&domain).copied())
+                .unwrap_or_default();
+            Some(Issue::new(
+                Severity::Warning,
+                IssueKind::Changed,
+                Subject::Registry(registry_key(&object.key)?),
+                format!(
+                    "{name}@{domain} turned on encryption of appended messages in v1, but the server-wide switch Email.encryptOnAppend was off in v0.16 and stays off, so v0.16 stores messages appended over IMAP and JMAP to this account unencrypted until the switch is turned on"
+                ),
+            ))
+        })
+        .collect()
 }
 
 fn entry_issue(entry: &Entry, originals: &FxHashMap<ObjectKey, RegistryKey>) -> Issue {
@@ -429,7 +489,7 @@ impl RegistryConverter for MappingConverter {
         }
         let mut expired = Vec::new();
         let mut referenced = Vec::new();
-        for record in objects {
+        for mut record in objects {
             if !in_scope(&record) {
                 continue;
             }
@@ -446,6 +506,7 @@ impl RegistryConverter for MappingConverter {
                 }
             }
             if let Some(original) = self.originals.get(&record.key) {
+                clear_registry_generated_on_start(&record.key.object, &mut record.json);
                 buf.clear();
                 if serde_json::to_writer(&mut buf, &record.json).is_ok()
                     && ContentHash::of(&buf) == original.stored_hash
@@ -460,7 +521,7 @@ impl RegistryConverter for MappingConverter {
                 value: record.json,
             });
         }
-        let outcome = self
+        let mut outcome = self
             .mapping
             .session(self.direction, &self.answers, self.options.clone())
             .with_owners(owners)
@@ -481,6 +542,7 @@ impl RegistryConverter for MappingConverter {
                     )
                 })
         };
+        let objects = mem::take(&mut outcome.objects);
         let dropped_tasks: FxHashSet<&ObjectKey> = outcome
             .report
             .entries
@@ -493,43 +555,72 @@ impl RegistryConverter for MappingConverter {
             .iter()
             .map(|update| (&update.key, &update.properties))
             .collect();
-        let mut records = Vec::with_capacity(outcome.objects.len());
+        let mut moved_in_v1: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
+        if !unchanged.is_empty() {
+            for (from, object, property) in self.mapping.reverse_moves() {
+                if originals
+                    .get(&ObjectKey::singleton(from))
+                    .is_some_and(|source| !unchanged.contains(source))
+                {
+                    moved_in_v1.entry(object).or_default().push(property);
+                }
+            }
+        }
+        let mut append_issues = append_encryption_turned_on(&objects, &cycles);
+        let mut records = Vec::with_capacity(objects.len());
         let mut fallbacks = Vec::new();
-        let mut restored_cycles: FxHashMap<&ObjectKey, &Value> = FxHashMap::default();
+        let mut restored_cycles: FxHashMap<ObjectKey, &Value> = FxHashMap::default();
+        let mut split_values: FxHashMap<ObjectKey, Value> = FxHashMap::default();
         let mut not_stored = Vec::new();
         let mut not_copied = Vec::new();
-        for TargetObject { source, key, value } in &outcome.objects {
-            if dropped_tasks.contains(source) {
-                not_copied.push((original(source)?, key));
+        for TargetObject { source, key, value } in objects {
+            if dropped_tasks.contains(&source) {
+                not_copied.push((original(&source)?, key));
                 continue;
             }
-            let target = registry_key(key)
+            let target = registry_key(&key)
                 .map(|target| self.output_key(target))
                 .ok_or_else(|| {
                     ConversionError::Failed(format!("{key} has no registry id").into_boxed_str())
                 })?;
             if self.direction == Direction::Forward && !registry_object_is_stored(&target.object) {
-                not_stored.push((original(source)?, target));
+                not_stored.push((original(&source)?, target));
                 continue;
             }
-            let source = original(source)?;
+            let source = original(&source)?;
             let json = match self.originals.get(&source) {
-                Some(restored) if unchanged.contains(&source) => match cycles.get(key) {
+                Some(restored) if unchanged.contains(&source) => match cycles.get(&key) {
                     Some(properties) => {
+                        let json = with_converted(
+                            &restored.json,
+                            &value,
+                            properties.keys().map(String::as_str),
+                        );
                         restored_cycles.insert(key, &restored.json);
-                        with_placeholders(&restored.json, value, properties)
+                        json
                     }
                     None => {
-                        if restored.json != *value {
+                        let json = match moved_in_v1.get(&*key.object) {
+                            Some(properties) => {
+                                with_converted(&restored.json, &value, properties.iter().copied())
+                            }
+                            None => restored.json.clone(),
+                        };
+                        if json != value {
                             fallbacks.push(RegistryRecord {
                                 key: target.clone(),
-                                json: value.clone(),
+                                json: value,
                             });
                         }
-                        restored.json.clone()
+                        json
                     }
                 },
-                _ => value.clone(),
+                _ => {
+                    if cycles.contains_key(&key) {
+                        split_values.entry(key).or_insert_with(|| value.clone());
+                    }
+                    value
+                }
             };
             records.push(ConvertedRecord {
                 source,
@@ -537,24 +628,15 @@ impl RegistryConverter for MappingConverter {
             });
         }
         let mut deferred = Vec::with_capacity(outcome.deferred.len());
-        let (skipped, values): (FxHashSet<ObjectKey>, FxHashMap<&ObjectKey, &Value>) =
-            if outcome.deferred.is_empty() {
-                Default::default()
-            } else {
-                (
-                    not_stored
-                        .iter()
-                        .map(|(_, target)| object_key(target))
-                        .chain(not_copied.iter().map(|(_, key)| (*key).clone()))
-                        .collect(),
-                    outcome
-                        .objects
-                        .iter()
-                        .rev()
-                        .map(|object| (&object.key, &object.value))
-                        .collect(),
-                )
-            };
+        let skipped: FxHashSet<ObjectKey> = if outcome.deferred.is_empty() {
+            FxHashSet::default()
+        } else {
+            not_stored
+                .iter()
+                .map(|(_, target)| object_key(target))
+                .chain(not_copied.iter().map(|(_, key)| key.clone()))
+                .collect()
+        };
         for update in &outcome.deferred {
             if skipped.contains(&update.key) {
                 continue;
@@ -569,15 +651,12 @@ impl RegistryConverter for MappingConverter {
             let json = match restored_cycles.get(&update.key) {
                 Some(restored) => (*restored).clone(),
                 None => {
-                    let mut json = values
-                        .get(&update.key)
-                        .map(|value| (*value).clone())
-                        .ok_or_else(|| {
-                            ConversionError::Failed(
-                                format!("deferred update for {} has no object", update.key)
-                                    .into_boxed_str(),
-                            )
-                        })?;
+                    let mut json = split_values.get(&update.key).cloned().ok_or_else(|| {
+                        ConversionError::Failed(
+                            format!("deferred update for {} has no object", update.key)
+                                .into_boxed_str(),
+                        )
+                    })?;
                     if let Value::Object(map) = &mut json {
                         map.extend(update.properties.clone());
                     }
@@ -585,6 +664,9 @@ impl RegistryConverter for MappingConverter {
                 }
             };
             deferred.push(RegistryRecord { key: target, json });
+        }
+        if !append_encryption_stays_off(&records) {
+            append_issues.clear();
         }
         let mut dropped = outcome
             .dropped
@@ -597,6 +679,7 @@ impl RegistryConverter for MappingConverter {
             .entries
             .iter()
             .map(|entry| entry_issue(entry, &originals))
+            .chain(append_issues)
             .collect();
         for (at, key) in expired {
             issues.push(Issue::new(
@@ -1536,11 +1619,11 @@ mod tests {
         records: &[RegistryRecord],
         originals: &[(RegistryKey, Value)],
     ) -> ForwardState {
-        let hashes: FxHashMap<&RegistryId, ContentHash> = records
+        let hashes: FxHashMap<&RegistryKey, ContentHash> = records
             .iter()
             .map(|record| {
                 (
-                    &record.key.id,
+                    &record.key,
                     ContentHash::of(&serde_json::to_vec(&record.json).expect("json")),
                 )
             })
@@ -1552,7 +1635,7 @@ mod tests {
                     (
                         key.clone(),
                         Original {
-                            stored_hash: hashes[&key.id],
+                            stored_hash: hashes[key],
                             json: json.clone(),
                         },
                     )
@@ -1830,6 +1913,194 @@ mod tests {
                 .iter()
                 .any(|fallback| fallback.key == RegistryKey::new("Account", 2))
         );
+    }
+
+    // Calendar settings that only gained the link key generated at the first start of v1 are restored exactly, an edited one is converted.
+    #[test]
+    fn generated_link_key_does_not_prevent_the_restore() {
+        let key = || RegistryKey::singleton("x:CalendarScheduling");
+        let stored = |link_key: Value, enable: bool| RegistryRecord {
+            key: key(),
+            json: json!({"enable": enable, "publicLinkKey": link_key}),
+        };
+        let original = json!({"enable": true, "httpRsvpTemplate": "<html>"});
+        let generated = json!({"@type": "Text", "secret": "generated"});
+        for (enable, restored) in [(true, true), (false, false)] {
+            let forward = unchanged_since_forward(
+                &[stored(json!({"@type": "None"}), true)],
+                &[(key(), original.clone())],
+            );
+            let converted = MappingConverter::reverse(
+                Mapping::embedded().expect("mapping"),
+                Answers::default(),
+                options(),
+                Some(forward),
+            )
+            .convert(
+                vec![stored(generated.clone(), enable)],
+                CategorySet::defaults(),
+            )
+            .expect("complete conversion");
+            let [record] = &converted.records[..] else {
+                panic!("{:?}", converted.records);
+            };
+            assert_eq!(record.record.json == original, restored, "{record:?}");
+        }
+    }
+
+    // A setting v1 keeps in another singleton follows its v1 value on rollback, while the rest of the unchanged singleton is restored exactly.
+    #[test]
+    fn moved_settings_follow_v1_when_the_original_is_restored() {
+        let dkim = |domain: &str| json!({"match": {}, "else": format!("'{domain}'")});
+        let cases = [
+            (
+                "x:Branding",
+                "logo",
+                "x:Enterprise",
+                "logoUrl",
+                vec![
+                    (json!("https://old"), json!("https://new")),
+                    (json!("https://old"), Value::Null),
+                    (Value::Null, json!("https://new")),
+                    (json!("https://old"), json!("https://old")),
+                ],
+            ),
+            (
+                "x:Encryption",
+                "atRestEnable",
+                "x:Email",
+                "encryptAtRest",
+                vec![(json!(true), json!(false)), (json!(false), json!(true))],
+            ),
+            (
+                "x:MtaStageData",
+                "dkimSignDomain",
+                "x:SenderAuth",
+                "dkimSignDomain",
+                vec![(dkim("old.example"), dkim("new.example"))],
+            ),
+        ];
+        for (from, property, to, restored_property, values) in cases {
+            for (old, new) in values {
+                let v1 = |value: &Value| {
+                    let mut json = json!({});
+                    if !value.is_null() {
+                        json[property] = value.clone();
+                    }
+                    vec![
+                        RegistryRecord {
+                            key: RegistryKey::singleton(to),
+                            json: json!({}),
+                        },
+                        RegistryRecord {
+                            key: RegistryKey::singleton(from),
+                            json,
+                        },
+                    ]
+                };
+                let mut original = json!({"original": true});
+                original[restored_property] = old.clone();
+                let mut originals = vec![(RegistryKey::singleton(to), original)];
+                if !old.is_null() {
+                    originals.push((RegistryKey::singleton(from), json!({})));
+                }
+                let converted = MappingConverter::reverse(
+                    Mapping::embedded().expect("mapping"),
+                    Answers::default(),
+                    options(),
+                    Some(unchanged_since_forward(&v1(&old), &originals)),
+                )
+                .convert(v1(&new), CategorySet::defaults())
+                .expect("complete conversion");
+                let key = RegistryKey::singleton(to.trim_start_matches(OBJECT_PREFIX));
+                let json = converted
+                    .records
+                    .iter()
+                    .find(|converted| converted.record.key == key)
+                    .map(|converted| &converted.record.json)
+                    .expect("restored singleton");
+                assert_eq!(json["original"], true, "{to} {old} to {new}");
+                assert_eq!(
+                    json.get(restored_property).unwrap_or(&Value::Null),
+                    &new,
+                    "{to} {old} to {new}"
+                );
+            }
+        }
+    }
+
+    // An account that turned on encryption of appended messages in v1 is named when the v0.16 switch, which was off, is restored.
+    #[test]
+    fn append_encryption_without_the_server_switch_is_reported() {
+        let account = |id, name: &str, append: bool| RegistryRecord {
+            key: RegistryKey::new("x:Account", id),
+            json: json!({"@type": "User", "name": name, "domainId": "d",
+                "encryptionAtRest": {"@type": "Enabled", "publicKey": "e", "headerProtection": "none",
+                                     "encryptOnAppend": append, "allowSpamTraining": false}}),
+        };
+        let v1 = |append| {
+            vec![
+                RegistryRecord {
+                    key: RegistryKey::new("x:Domain", 3),
+                    json: json!({"name": "example.org"}),
+                },
+                RegistryRecord {
+                    key: RegistryKey::new("x:PublicKey", 4),
+                    json: json!({"accountId": "b", "description": "k", "key": "k"}),
+                },
+                account(1, "alice", append),
+                account(2, "bob", false),
+                RegistryRecord {
+                    key: RegistryKey::singleton("x:Email"),
+                    json: json!({}),
+                },
+            ]
+        };
+        let original = |switch: bool| {
+            vec![(
+                RegistryKey::singleton("x:Email"),
+                json!({"encryptOnAppend": switch}),
+            )]
+        };
+        for (switch, append, with_state, named) in [
+            (false, true, true, true),
+            (false, false, true, false),
+            (true, true, true, false),
+            (false, true, false, false),
+        ] {
+            let converted = MappingConverter::reverse(
+                Mapping::embedded().expect("mapping"),
+                Answers::default(),
+                options(),
+                with_state.then(|| unchanged_since_forward(&v1(false), &original(switch))),
+            )
+            .convert(v1(append), CategorySet::defaults())
+            .expect("complete conversion");
+            let email = converted
+                .records
+                .iter()
+                .find(|converted| converted.record.key == RegistryKey::singleton("Email"))
+                .expect("email settings");
+            assert_eq!(
+                encrypts_appended(&email.record.json),
+                if with_state { switch } else { append },
+                "{switch} {append} {with_state}"
+            );
+            let warnings: Vec<&Issue> = converted
+                .issues
+                .iter()
+                .filter(|issue| issue.message.contains("encryption of appended messages"))
+                .collect();
+            if named {
+                let [warning] = warnings[..] else {
+                    panic!("{:?}", converted.issues);
+                };
+                assert_eq!(warning.severity, Severity::Warning);
+                assert!(warning.message.starts_with("alice@example.org "));
+            } else {
+                assert!(warnings.is_empty(), "{warnings:?}");
+            }
+        }
     }
 
     fn restore_only(unconverted: Vec<RegistryRecord>, categories: CategorySet) -> Converted {

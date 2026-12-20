@@ -329,6 +329,34 @@
     },
     {
       "change": "dropped",
+      "key": "x:CalendarAlarm",
+      "level": "warning",
+      "path": "template",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:CalendarScheduling",
+      "level": "warning",
+      "path": "emailTemplate",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:CalendarScheduling",
+      "level": "warning",
+      "path": "httpRsvpTemplate",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:CalendarScheduling",
+      "level": "warning",
+      "path": "httpRsvpUrl",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
       "key": "x:DmarcReportSettings",
       "level": "warning",
       "path": "aggregateSubject",
@@ -529,6 +557,12 @@
     },
     {
       "change": "transformed",
+      "key": "x:Domain/d",
+      "level": "info",
+      "path": "logo"
+    },
+    {
+      "change": "transformed",
       "key": "x:DsnReportSettings",
       "level": "info",
       "path": "dkimSignDomain"
@@ -697,6 +731,12 @@
     },
     {
       "change": "transformed",
+      "key": "x:Tenant/d",
+      "level": "info",
+      "path": "logo"
+    },
+    {
+      "change": "transformed",
       "key": "x:TlsReportSettings",
       "level": "warning",
       "path": "contactInfo"
@@ -709,7 +749,9 @@
       "key": "x:Tenant/d",
       "source": "x:Tenant/d",
       "value": {
-        "logo": "s9",
+        "branding": {
+          "logo": "s9"
+        },
         "name": "s8",
         "permissions": {
           "@type": "Inherit"
@@ -824,12 +866,12 @@
       "key": "x:Alert/c",
       "source": "x:Alert/c",
       "value": {
+        "channel": {
+          "@type": "Disabled"
+        },
         "condition": {
           "else": "rcpt_domain",
           "match": {}
-        },
-        "emailAlert": {
-          "@type": "Disabled"
         },
         "eventAlert": {
           "@type": "Enabled",
@@ -1088,8 +1130,7 @@
       "value": {
         "allowExternalRcpts": true,
         "fromName": "Stalwart Calendar",
-        "minTriggerInterval": 100,
-        "template": "s6"
+        "minTriggerInterval": 100
       }
     },
     {
@@ -1097,12 +1138,9 @@
       "source": "x:CalendarScheduling",
       "value": {
         "autoAddInvitations": true,
-        "emailTemplate": "s4",
         "enable": true,
         "httpRsvpEnable": true,
         "httpRsvpLinkExpiry": 7776000000,
-        "httpRsvpTemplate": "s5",
-        "httpRsvpUrl": "https://x.example/v1/chat/completions",
         "maxItipSize": 524288,
         "maxRecipients": 100
       }
@@ -1497,6 +1535,9 @@
       "value": {
         "allowRelaying": false,
         "allowScimProvisioning": false,
+        "branding": {
+          "logo": "s0"
+        },
         "catchAllAddress": "a@b.c",
         "directoryId": "b",
         "dkimManagement": {
@@ -1529,7 +1570,6 @@
           }
         },
         "enable": true,
-        "logo": "s0",
         "memberTenantId": null,
         "name": "s9",
         "reportAddressUri": "s4",
@@ -1626,8 +1666,7 @@
         "apiKey": {
           "@type": "Value",
           "secret": "s3"
-        },
-        "logo": null
+        }
       }
     },
     {

@@ -34,7 +34,7 @@ store = { path = "../../vendor/v1/crates/store" }
 trc = { path = "../../vendor/v1/crates/trc" }
 types = { path = "../../vendor/v1/crates/types" }
 utils = { path = "../../vendor/v1/crates/utils" }
-tokio = { version = "1.53", features = ["sync"] }
+tokio = { version = "1.53", features = ["sync", "time"] }
 
 [features]
 failpoints = []

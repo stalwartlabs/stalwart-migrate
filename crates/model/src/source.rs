@@ -10,6 +10,7 @@ use bytes::Bytes;
 
 use crate::{
     batch::RecordPage,
+    blob::{BlobMarkers, StoredBlob},
     changes::{
         AccountPointers, AccountRef, ChangeBounds, ChangeLogRecord, Changes, Counters, LogRange,
         QuotaUsage, ShareNotificationRecord,
@@ -17,6 +18,7 @@ use crate::{
     error::Result,
     global::{GlobalCategory, GlobalPage},
     ids::{BlobHash, Collection, LogCollection},
+    issue::Issue,
     queue::InternalReportRecord,
     registry::{RegistryCounter, RegistryEntries, RegistryKey, RegistryRecord},
 };
@@ -43,6 +45,10 @@ pub trait Source: Send + Sync + 'static {
 
     fn canonical_registry(&self, record: RegistryRecord) -> Result<RegistryRecord> {
         Ok(record)
+    }
+
+    fn registry_issues(&self) -> Vec<Issue> {
+        Vec::new()
     }
 
     fn registry_blob(&self, _record: &RegistryRecord) -> Option<BlobHash> {
@@ -131,6 +137,17 @@ pub trait Source: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<ShareNotificationRecord>>> + Send;
 
     fn read_blob(&self, hash: &BlobHash) -> impl Future<Output = Result<Option<Bytes>>> + Send;
+
+    fn blob_markers(&self) -> BlobMarkers {
+        BlobMarkers::Complete
+    }
+
+    fn read_stored_blob(
+        &self,
+        hash: &BlobHash,
+    ) -> impl Future<Output = Result<Option<StoredBlob>>> + Send {
+        async move { Ok(self.read_blob(hash).await?.map(StoredBlob::Readable)) }
+    }
 
     fn blobs_exist(&self, hashes: &[BlobHash]) -> impl Future<Output = Result<Vec<bool>>> + Send {
         async move {

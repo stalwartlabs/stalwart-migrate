@@ -50,6 +50,8 @@ KEY_MERGE = "key_merge"
 PRINCIPALS_MIGRATED = "migrated"
 PRINCIPALS_EXCLUDED = "excluded"
 COORDINATOR = "x:Coordinator"
+DOMAIN = "x:Domain"
+RESERVED_URL_PREFIXES = {"book", "poll", "video", "rsvp"}
 COORDINATOR_DISABLED = "Disabled"
 IN_MEMORY_STORE = "x:InMemoryStore"
 IN_MEMORY_DEFAULT = "Default"
@@ -99,8 +101,10 @@ PROMPT_IDS = [
     "blob_store", "edition", "categories", "oidc_directory", "oidc_token_lifetimes", "oauth_registration", "counter_read",
     "http_forwarded", "spam_ai", "ai_model_provider", "dns_sig0", "azure_auth", "in_memory_cluster",
     "enterprise_on_oss", "new_permissions", "encryption_at_rest", "oauth_client_scopes", "changed_defaults",
-    "netcup_api_key",
+    "netcup_api_key", "disabled_domains",
 ]
+
+V015_PROMPT_IDS = {"default_domain"}
 
 
 class MappingError(Exception):
@@ -239,7 +243,7 @@ def mask_secrets(value):
 
 
 class TypeDef:
-    __slots__ = ("kind", "nullable", "name", "format", "min", "max", "min_items", "secret", "cls", "key", "value")
+    __slots__ = ("kind", "nullable", "name", "format", "min", "max", "min_items", "max_image_len", "secret", "cls", "key", "value")
 
     def __init__(self, raw):
         self.kind = raw["type"]
@@ -249,6 +253,7 @@ class TypeDef:
         self.min = raw.get("min")
         self.max = raw.get("max")
         self.min_items = raw.get("minItems")
+        self.max_image_len = raw.get("maxLength") if self.kind == "string" and self.format == "image" else None
         self.secret = self.kind == "string" and self.format in ("secret", "secretText")
         self.cls = TypeDef(raw["class"]) if "class" in raw else None
         self.key = TypeDef(raw["keyClass"]) if "keyClass" in raw else None
@@ -459,7 +464,7 @@ class Catalogue:
             prompt = dict(raw["prompt"][pid])
             prompt["id"] = pid
             self.prompts[pid] = prompt
-        unknown = set(raw["prompt"]) - set(PROMPT_IDS)
+        unknown = set(raw["prompt"]) - set(PROMPT_IDS) - V015_PROMPT_IDS
         if unknown:
             raise MappingError(f"prompts.toml: unknown prompts {sorted(unknown)}")
 
@@ -666,6 +671,7 @@ class Session:
         self.target_full = mapping.v1
         self.target = mapping.v1_oss if self.edition == "oss" else mapping.v1
         self.coordinator = None
+        self.disabled_domains = []
         self.facts = Facts([])
 
     def answer(self, report, pid, key, defaults, context):
@@ -696,6 +702,12 @@ class Session:
             self.coordinator = coordinator_type(inputs)
             if self.coordinator is not None and all(item[0] != ObjectKey(IN_MEMORY_STORE) for item in inputs):
                 inputs.append((ObjectKey(IN_MEMORY_STORE), {TYPE_KEY: IN_MEMORY_DEFAULT}))
+        disabled_domains = disabled_domain_names(inputs)
+        if plan is None:
+            self.disabled_domains = disabled_domains
+        if disabled_domains:
+            self.answer(outcome.report, "disabled_domains", None, self.mapping.catalogue.defaults("disabled_domains"),
+                        [("disabledDomains", self.disabled_domains)])
         self.facts = Facts(inputs)
         given = len(inputs)
         if self.options.synthesize_singletons:
@@ -862,6 +874,8 @@ class Walker:
                 seen.append(rule.transform)
                 if transform.apply_group(self, mapping, produced) == REMOVE:
                     return REMOVE
+        if fields_name == DOMAIN and mapping.get("isEnabled") is False:
+            convert_disabled_domain(self, mapping)
         if report_strings(self, fields_name, mapping) == REMOVE:
             return REMOVE
         results = {}
@@ -888,6 +902,8 @@ class Walker:
             elif rule.kind == "rename":
                 flow, value = self.convert_then_walk(rule.convert, prop.ty, value)
                 insert = (rule.to, value)
+            elif value is None and (rule.kind == "drop" or rule.kind == "move" and not self.patch):
+                flow = KEEP
             elif rule.kind == "drop":
                 self.push_change(self.path.text(), "dropped", reason=DROP_NO_EQUIVALENT, value=self.shown_value(prop.ty, value))
                 flow = KEEP
@@ -1506,6 +1522,21 @@ def t_relay_auth(w, src, out):
     return KEEP
 
 
+def disabled_domain_names(inputs):
+    return [item[1].get("name", str(item[0])) for item in inputs
+            if item[0].object == DOMAIN and isinstance(item[1], dict) and item[1].get("isEnabled") is False]
+
+
+def convert_disabled_domain(w, mapping):
+    if answer_str(w.session.global_answer(w.report, "disabled_domains"), "action") == "keep":
+        detail = ("kept disabled as answered: v0.16 ignored this setting, v1 refuses mail and sign-ins "
+                  "for the domain")
+    else:
+        mapping["isEnabled"] = True
+        detail = "migrated as enabled as answered: v0.16 ignored that the domain was disabled"
+    w.push_change(w.path.child("isEnabled"), "transformed", transform="disabled_domain", detail=detail)
+
+
 def t_netcup_api_key(w, src, out):
     for name in ("apiKey", "customerNumber", "password"):
         if name in src:
@@ -1513,6 +1544,27 @@ def t_netcup_api_key(w, src, out):
     answer = w.ask("netcup_api_key", w.prompt_defaults("netcup_api_key"), context_of(src, ["description"]))
     out["apiKey"] = {TYPE_KEY: "Value", "secret": answer_str(answer, "api_key") or ""}
     w.transformed("netcup_api_key", "apiKey", "CloudDNS API key set as answered")
+    return KEEP
+
+
+def t_alert_channel(w, src, out):
+    if "emailAlert" in src:
+        alert = src.pop("emailAlert")
+        if isinstance(alert, dict) and alert.get(TYPE_KEY) == "Enabled":
+            alert = {**alert, TYPE_KEY: "Email"}
+        out["channel"] = alert
+    return KEEP
+
+
+def t_brand_logo(w, src, out):
+    if "logo" not in src:
+        return KEEP
+    logo = optional_string(src.pop("logo"))
+    if logo is None and w.patch:
+        out["branding"] = {"logo": None}
+    elif logo is not None:
+        out["branding"] = {"logo": logo}
+        w.transformed("brand_logo", "logo", "moved to branding.logo")
     return KEEP
 
 
@@ -1811,13 +1863,16 @@ ROLE_EXACT = {
     "fetchAnyBlob": {"superuser"},
     "liveDeliveryTest": {"superuser", "tenant"},
     "sysSymmetricKeyDestroy": set(),
+    "calendarBookingManageTemplates": {"superuser", "tenant"},
+    "sysVideoProviderGet": {"user", "group", "superuser", "tenant"},
+    "sysVideoProviderQuery": {"user", "group", "superuser", "tenant"},
 }
 MEMBER_PREFIXES = ("jmap", "imap", "pop3", "calendar", "email", "dav", "sieve")
 SELF_SERVICE_PREFIXES = ("sysMaskedEmail", "sysArchivedItem", "sysAccountSettings", "sysCalendarSettings", "sysPublicKey",
-                         "sysMailRule", "sysBlockedSender", "sysSafeSender")
+                         "sysMailRule", "sysBlockedSender", "sysSafeSender", "sysBooking", "sysPoll")
 CREDENTIAL_PREFIXES = ("sysAccountPassword", "sysApiKey", "sysAppPassword", "sysPasskey", "sysOAuthGrant")
 TENANT_PREFIXES = ("sysDomain", "sysDkimSignature", "sysAcmeProvider", "sysAccount", "sysRole", "sysOAuthClient",
-                   "sysMailingList", "sysExternalReport", "sysDnsServer", "sysQueuedMessage")
+                   "sysMailingList", "sysExternalReport", "sysDnsServer", "sysQueuedMessage", "sysVideoProvider")
 
 
 def role_kinds_of(permission):
@@ -2102,6 +2157,17 @@ def t_webui_bundle(w, name, ty, value, out):
     return flow
 
 
+def t_app_url_prefix(w, name, ty, value, out):
+    for prefix in sorted(value) if isinstance(value, dict) else ():
+        if prefix.strip("/").lower() in RESERVED_URL_PREFIXES:
+            w.push_change(w.path.text(), "transformed", transform="reserved_url_prefix",
+                          detail=f"{prefix} is reserved by v1 for its own pages, so the application needs another URL "
+                                 "prefix")
+    flow, value = w.walk_value(ty, value)
+    out[name] = value
+    return flow
+
+
 def t_spam_tag(w, value):
     tag = value.get("tag") if isinstance(value, dict) else None
     if isinstance(tag, str):
@@ -2157,6 +2223,7 @@ TRANSFORMS = {
     "search_fields_filter": Transform("property", prop=t_search_fields_filter),
     "expression_removed_vars": Transform("property", prop=t_expression_removed_vars),
     "webui_bundle": Transform("property", prop=t_webui_bundle),
+    "app_url_prefix": Transform("property", prop=t_app_url_prefix),
     "spam_tag": Transform("value", value=t_spam_tag),
     "encryption_at_rest": Transform("group", group=t_encryption_at_rest_forward),
     "email_encrypt_on_append": Transform("property", prop=t_email_encrypt_on_append),
@@ -2166,6 +2233,8 @@ TRANSFORMS = {
     "fdb_cluster": Transform("group", always=True, group=t_fdb_cluster),
     "relay_auth": Transform("group", always=True, group=t_relay_auth),
     "netcup_api_key": Transform("group", group=t_netcup_api_key),
+    "alert_channel": Transform("group", group=t_alert_channel),
+    "brand_logo": Transform("group", group=t_brand_logo),
 }
 
 
@@ -2275,6 +2344,11 @@ class Finalizer:
             if clamped is not None:
                 self.report.push(self.key, self.path.text(), "clamped", **{"from": value, "to": clamped})
                 return KEEP, clamped
+            return KEEP, value
+        if kind == "string":
+            if ty.max_image_len is not None and isinstance(value, str) and len(value.encode()) > ty.max_image_len:
+                self.drop(None, DROP_INVALID)
+                return REMOVE, value
             return KEEP, value
         if kind == "enum":
             if not isinstance(value, str):
@@ -3189,6 +3263,9 @@ class PlanConverter:
                 kind = value.get(TYPE_KEY) if isinstance(value, dict) else None
                 if isinstance(kind, str):
                     self.session.coordinator = None if kind == COORDINATOR_DISABLED else kind
+        self.session.disabled_domains = disabled_domain_names(
+            [item for index, op in enumerate(ops)
+             for item in (bodies.get(index) or ([(op["_key"], patches[index])] if patches.get(index) else []))])
         dropped_bodies = set()
         for index, op in enumerate(ops):
             if op["@type"] in BODY_OPS and bodies[index]:
@@ -3497,7 +3574,8 @@ def masked_secrets(ops):
 
 def entry_level(entry):
     change = entry["change"]
-    if change == "transformed" and entry.get("transform") in ("counter_read", WEBUI_CUSTOM_BUNDLE):
+    if change == "transformed" and entry.get("transform") in ("counter_read", WEBUI_CUSTOM_BUNDLE, "disabled_domain",
+                                                                    "reserved_url_prefix"):
         return "warning"
     if change in ("dangling", "reference_cycle"):
         return "error"

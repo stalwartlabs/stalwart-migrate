@@ -62,6 +62,7 @@ use jmap_proto::{
     response::{CopyResponseMethod, Response, ResponseMethod, SetResponseMethod},
 };
 use registry::schema::enums::Permission;
+use scheduling::registry::RegistryMethod;
 use std::future::Future;
 use std::time::Instant;
 use trc::JmapEvent;
@@ -335,7 +336,7 @@ impl RequestHandler for Server {
                     resolve_account_id(&mut req.account_id, method_name.obj, access_token)?;
                     access_token.assert_is_member(req.account_id)?;
 
-                    self.quota_get(*req, access_token).await?.into()
+                    self.quota_get(*req, access_token, using).await?.into()
                 }
                 GetRequestMethod::Blob(mut req) => {
                     resolve_account_id(&mut req.account_id, method_name.obj, access_token)?;
@@ -410,7 +411,11 @@ impl RequestHandler for Server {
                 }
                 GetRequestMethod::Registry(mut req) => {
                     resolve_account_id(&mut req.account_id, method_name.obj, access_token)?;
-                    access_token.assert_is_member(req.account_id)?;
+                    access_token.assert_registry_access(
+                        req.account_id,
+                        method_name.obj.unwrap_registry(),
+                        RegistryMethod::Get,
+                    )?;
 
                     self.registry_get(method_name.obj.unwrap_registry(), *req, access_token)
                         .await?
@@ -452,7 +457,7 @@ impl RequestHandler for Server {
                     resolve_account_id(&mut req.account_id, method_name.obj, access_token)?;
                     access_token.assert_is_member(req.account_id)?;
 
-                    self.quota_query(*req, access_token).await?.into()
+                    self.quota_query(*req, access_token, using).await?.into()
                 }
                 QueryRequestMethod::AddressBook(mut req) => {
                     resolve_account_id(&mut req.account_id, method_name.obj, access_token)?;
@@ -508,7 +513,11 @@ impl RequestHandler for Server {
                 }
                 QueryRequestMethod::Registry(mut req) => {
                     resolve_account_id(&mut req.account_id, method_name.obj, access_token)?;
-                    access_token.assert_is_member(req.account_id)?;
+                    access_token.assert_registry_access(
+                        req.account_id,
+                        method_name.obj.unwrap_registry(),
+                        RegistryMethod::Query,
+                    )?;
 
                     self.registry_query(method_name.obj.unwrap_registry(), *req, access_token)
                         .await?
@@ -626,7 +635,11 @@ impl RequestHandler for Server {
                 }
                 SetRequestMethod::Registry(mut req) => {
                     resolve_account_id(&mut req.account_id, method_name.obj, access_token)?;
-                    access_token.assert_is_member(req.account_id)?;
+                    access_token.assert_registry_access(
+                        req.account_id,
+                        method_name.obj.unwrap_registry(),
+                        RegistryMethod::Set,
+                    )?;
 
                     Box::pin(self.registry_set(
                         method_name.obj.unwrap_registry(),

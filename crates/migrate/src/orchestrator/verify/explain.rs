@@ -26,6 +26,9 @@ impl Scope {
                 Some(explanation.clone())
             }
             (Severity::Info | Severity::Verify, _) => None,
+            (Severity::Error, Some(Explanation::DamagedBlob(_))) => {
+                accepted.then_some(Explanation::Missing)
+            }
             (Severity::Error, Some(_)) | (_, Some(Explanation::LogRow(..))) if !accepted => None,
             (_, Some(explanation)) => Some(explanation.clone()),
             (Severity::Warning, None) => None,
@@ -43,12 +46,20 @@ impl Scope {
 pub(super) struct Explanations {
     documents: FxHashMap<(Collection, u32), Vec<Explanation>>,
     log_rows: FxHashSet<(LogCollection, u64)>,
+    accepted_skips: FxHashSet<(Collection, u32)>,
+    reported: FxHashSet<(Collection, u32)>,
 }
 
 impl Explanations {
     pub(super) fn from_rows(rows: &[ReportRow], scope: Scope) -> Self {
         let mut explanations = Explanations::default();
         for row in rows {
+            if let (Some(collection), Some(document_id)) = (
+                row.object.as_deref().and_then(Collection::parse),
+                row.object_id.and_then(|id| u32::try_from(id).ok()),
+            ) {
+                explanations.reported.insert((collection, document_id));
+            }
             let Some(explanation) = scope.explanation(row) else {
                 continue;
             };
@@ -62,6 +73,13 @@ impl Explanations {
             ) else {
                 continue;
             };
+            if row.severity == Severity::Error
+                && matches!(row.explains, Some(Explanation::DamagedBlob(_)))
+            {
+                explanations
+                    .accepted_skips
+                    .insert((collection, document_id));
+            }
             let list = explanations
                 .documents
                 .entry((collection, document_id))
@@ -77,6 +95,14 @@ impl Explanations {
         self.documents
             .get(&(collection, document_id))
             .map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn is_accepted_skip(&self, collection: Collection, document_id: u32) -> bool {
+        self.accepted_skips.contains(&(collection, document_id))
+    }
+
+    pub(super) fn has_rows(&self, collection: Collection, document_id: u32) -> bool {
+        self.reported.contains(&(collection, document_id))
     }
 
     pub(super) fn log_row(&self, collection: LogCollection, change_id: u64) -> bool {
@@ -99,6 +125,8 @@ pub(super) fn missing_registry(rows: &[ReportRow], scope: Scope) -> FxHashSet<Re
 
 #[cfg(test)]
 mod tests {
+    use model::BlobHash;
+
     use super::*;
 
     fn row(
@@ -189,6 +217,24 @@ mod tests {
             Explanations::from_rows(&rows, accepted).get(Collection::Email, 3),
             [Explanation::Missing]
         );
+    }
+
+    // An object skipped for its damaged blob may differ from the source only once that was accepted, and a warning about a damaged blob never allows it.
+    #[test]
+    fn skipped_damaged_objects_need_acceptance() {
+        let damaged = Some(Explanation::DamagedBlob(BlobHash([1; 32])));
+        let is_skip = |severity, kind, accepted| {
+            let rows = [row(3, severity, kind, damaged.clone())];
+            let scope = Scope {
+                since: None,
+                accepted,
+            };
+            Explanations::from_rows(&rows, scope).is_accepted_skip(Collection::Email, 3)
+        };
+        assert!(!is_skip(Severity::Error, IssueKind::Skipped, None));
+        assert!(!is_skip(Severity::Error, IssueKind::Skipped, Some(2)));
+        assert!(is_skip(Severity::Error, IssueKind::Skipped, Some(3)));
+        assert!(!is_skip(Severity::Warning, IssueKind::Changed, Some(3)));
     }
 
     // A skipped changelog row explains its change id only once the errors were accepted.

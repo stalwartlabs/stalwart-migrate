@@ -7,10 +7,10 @@
 use std::ops::Range;
 
 use model::{
-    BlobHash, CategorySet, Collection, Explanation, GlobalCategory, GlobalKey, IssueKind,
-    RegistryId, RegistryKey, Severity, TelemetryKind,
+    BlobHash, CategorySet, Collection, DAMAGED_BLOB, Explanation, GlobalCategory, GlobalKey,
+    IssueKind, RegistryId, RegistryKey, Severity, TelemetryKind,
 };
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Rows, params};
 
 use super::codec::{
     GlobalKeyColumns, decode_u64, encode_u64, get_opt_u64, get_severity, get_u32, get_u64, now,
@@ -273,6 +273,10 @@ pub(super) fn update_account(conn: &Connection, update: &AccountUpdate) -> Resul
         AccountUpdate::Remove { account_id } => {
             conn.prepare_cached("DELETE FROM account WHERE account_id = ?1")?
                 .execute([account_id])?;
+            conn.prepare_cached(
+                "DELETE FROM report WHERE account_id = ?1 AND substr(explains, 1, length(?2)) = ?2",
+            )?
+            .execute(params![account_id, DAMAGED_BLOB])?;
             delete_cursors(conn, *account_id)?;
         }
     }
@@ -561,6 +565,18 @@ pub(super) fn add_blobs(conn: &Connection, run_id: RunId, blobs: &[(BlobHash, u6
     Ok(())
 }
 
+pub(super) fn blobs(
+    conn: &Connection,
+    after: Option<BlobHash>,
+    limit: u32,
+) -> Result<Vec<BlobHash>> {
+    let after = after.as_ref().map_or(&[][..], |hash| &hash.as_bytes()[..]);
+    conn.prepare_cached("SELECT hash FROM blob WHERE hash > ?1 ORDER BY hash LIMIT ?2")?
+        .query_map(params![after, limit], |row| row.get(0).map(BlobHash))?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(Error::from)
+}
+
 pub(super) fn global_cursor(conn: &Connection, name: &str) -> Result<Option<Vec<u8>>> {
     conn.prepare_cached("SELECT value FROM global_cursor WHERE name = ?1")?
         .query_row([name], |row| row.get(0))
@@ -731,24 +747,56 @@ pub(super) fn reports(conn: &Connection, filter: &ReportFilter) -> Result<Vec<Re
             limit,
             filter.scope == ReportScope::Global
         ],
-        |row| {
-            Ok(ReportRow {
-                id: row.get(0)?,
-                run_id: row.get(1)?,
-                severity: get_severity(row, 2)?,
-                category: row.get::<_, String>(3)?.into_boxed_str(),
-                account_id: row.get(4)?,
-                object: row.get::<_, Option<String>>(5)?.map(String::into_boxed_str),
-                object_id: row.get::<_, Option<i64>>(6)?.map(decode_u64),
-                message: row.get::<_, String>(7)?.into_boxed_str(),
-                explains: row
-                    .get::<_, Option<String>>(8)?
-                    .and_then(|value| Explanation::parse(&value)),
-            })
-        },
+        report_row,
     )?
     .collect::<rusqlite::Result<Vec<_>>>()
     .map_err(Error::from)
+}
+
+fn report_row(row: &Row<'_>) -> rusqlite::Result<ReportRow> {
+    Ok(ReportRow {
+        id: row.get(0)?,
+        run_id: row.get(1)?,
+        severity: get_severity(row, 2)?,
+        category: row.get::<_, String>(3)?.into_boxed_str(),
+        account_id: row.get(4)?,
+        object: row.get::<_, Option<String>>(5)?.map(String::into_boxed_str),
+        object_id: row.get::<_, Option<i64>>(6)?.map(decode_u64),
+        message: row.get::<_, String>(7)?.into_boxed_str(),
+        explains: row
+            .get::<_, Option<String>>(8)?
+            .and_then(|value| Explanation::parse(&value)),
+    })
+}
+
+pub(super) fn damaged_reports(conn: &Connection) -> Result<Vec<ReportRow>> {
+    conn.prepare_cached(
+        "SELECT id, run_id, severity, category, account_id, object, object_id, message, explains FROM report
+         WHERE substr(explains, 1, length(?1)) = ?1 ORDER BY account_id, object, object_id, id",
+    )?
+    .query_map([DAMAGED_BLOB], report_row)?
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .map_err(Error::from)
+}
+
+pub(super) fn renew_reports(
+    conn: &Connection,
+    run_id: RunId,
+    mut rows: Vec<ReportRow>,
+) -> Result<ReportsAdded> {
+    let ids: Vec<i64> = rows.iter().filter_map(|row| row.id).collect();
+    rows.iter_mut().for_each(|row| row.run_id = run_id);
+    let added = add_reports(conn, &rows)?;
+    delete_reports(conn, &ids)?;
+    Ok(added)
+}
+
+pub(super) fn delete_reports(conn: &Connection, ids: &[i64]) -> Result<()> {
+    let mut stmt = conn.prepare_cached("DELETE FROM report WHERE id = ?1")?;
+    for id in ids {
+        stmt.execute([id])?;
+    }
+    Ok(())
 }
 
 pub(super) fn report_counts(conn: &Connection, run_id: Option<RunId>) -> Result<Vec<ReportCount>> {
@@ -788,7 +836,26 @@ pub(super) fn failed_documents(
          AND (r.account_id, r.object, r.object_id) > (?2, ?3, ?4)
          ORDER BY r.account_id, r.object, r.object_id LIMIT ?5",
     )?;
-    let mut rows = stmt.query(params![after_run, account_id, object, document_id, limit])?;
+    documents(stmt.query(params![after_run, account_id, object, document_id, limit])?)
+}
+
+pub(super) fn mismatched_documents(conn: &Connection) -> Result<Vec<FailedDocument>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT r.account_id, r.object, r.object_id FROM report r
+         JOIN account a ON a.account_id = r.account_id
+         WHERE r.severity = ?1 AND r.object IS NOT NULL AND r.object_id IS NOT NULL
+         AND r.run_id = (SELECT id FROM run WHERE mode = ?2 ORDER BY id DESC LIMIT 1)
+         AND (SELECT status FROM run WHERE id = r.run_id) != ?3
+         ORDER BY r.account_id, r.object, r.object_id",
+    )?;
+    documents(stmt.query(params![
+        Severity::Verify.as_str(),
+        RunMode::Verify,
+        RunStatus::Ok
+    ])?)
+}
+
+fn documents(mut rows: Rows<'_>) -> Result<Vec<FailedDocument>> {
     let mut documents = Vec::new();
     while let Some(row) = rows.next()? {
         let object = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;

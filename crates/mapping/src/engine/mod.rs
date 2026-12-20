@@ -3,6 +3,7 @@ mod finalize;
 mod normalize;
 mod path;
 mod refs;
+mod tenants;
 mod walk;
 
 use rustc_hash::FxHashSet;
@@ -16,7 +17,7 @@ use crate::{
     report::{Change, Question, Report},
     rules::RuleSet,
     schema::Schema,
-    transform::Facts,
+    transform::{Facts, disabled_domains},
 };
 
 pub(crate) use defaults::expression_mentions;
@@ -77,23 +78,45 @@ pub enum Singletons {
     AsGiven,
 }
 
+/// The accounts and lists of a v0.15 source whose name has no domain, and the domain to propose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultDomain {
+    pub names: Vec<Box<str>>,
+    pub suggested: Option<Box<str>>,
+}
+
+/// The server that wrote the source, whose objects always have the v0.16 shape.
+///
+/// A v0.15 source lists the exact permissions of every principal, so the
+/// permissions that v1 adds for sign-in are not granted to them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Origin {
+    #[default]
+    V016,
+    V015 {
+        default_domain: Option<DefaultDomain>,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub edition: Edition,
-    pub external_blob_store: bool,
+    pub ask_blob_store: bool,
     pub tool_questions: ToolQuestions,
     pub normalize: Normalize,
     pub singletons: Singletons,
+    pub origin: Origin,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Options {
             edition: Edition::Enterprise,
-            external_blob_store: false,
+            ask_blob_store: false,
             tool_questions: ToolQuestions::Ask,
             normalize: Normalize::Off,
             singletons: Singletons::Synthesize,
+            origin: Origin::V016,
         }
     }
 }
@@ -292,6 +315,22 @@ impl<'a> Session<'a> {
             }
         }
         let facts = Facts::scan(self.direction, &inputs);
+        let disabled_domains = disabled_domains(self.direction, &inputs);
+        if !disabled_domains.is_empty() {
+            self.answer(
+                &mut outcome.report,
+                PromptId::DisabledDomains,
+                None,
+                Answer::defaults_of(self.mapping.catalogue().prompt(PromptId::DisabledDomains)),
+                vec![(DISABLED_DOMAINS.into(), Value::Array(disabled_domains))],
+            );
+        }
+        if let Origin::V015 {
+            default_domain: Some(default_domain),
+        } = &self.options.origin
+        {
+            self.ask_default_domain(&mut outcome.report, default_domain);
+        }
         let mut moves = Vec::new();
         let mut originals = Vec::new();
         for (position, input) in inputs.into_iter().enumerate() {
@@ -323,6 +362,7 @@ impl<'a> Session<'a> {
             }
         }
         self.apply_moves(moves, &mut outcome);
+        tenants::dissolve(self, &mut outcome);
         finalize::finalize_all(self, &mut outcome, &originals);
         refs::fix_dangling(self, &mut outcome);
         refs::sort_for_writing(self.target, &mut outcome);
@@ -437,10 +477,7 @@ impl<'a> Session<'a> {
 
     fn ask_tool_questions(&self, report: &mut Report) {
         let catalogue = self.mapping.catalogue();
-        let blob_store = self
-            .options
-            .external_blob_store
-            .then_some(PromptId::BlobStore);
+        let blob_store = self.options.ask_blob_store.then_some(PromptId::BlobStore);
         for prompt in blob_store.into_iter().chain([PromptId::Categories]) {
             report.add_question(Question {
                 prompt,
@@ -474,6 +511,26 @@ impl<'a> Session<'a> {
         answer
     }
 
+    fn ask_default_domain(&self, report: &mut Report, default_domain: &DefaultDomain) {
+        let mut defaults =
+            Answer::defaults_of(self.mapping.catalogue().prompt(PromptId::DefaultDomain));
+        if let Some(suggested) = &default_domain.suggested {
+            defaults.set(DEFAULT_DOMAIN_FIELD, Value::from(&**suggested));
+        }
+        let names = default_domain
+            .names
+            .iter()
+            .map(|name| Value::from(&**name))
+            .collect();
+        self.answer(
+            report,
+            PromptId::DefaultDomain,
+            None,
+            defaults,
+            vec![(NAMES_WITHOUT_DOMAIN.into(), Value::Array(names))],
+        );
+    }
+
     pub(crate) fn global_answer(&self, report: &mut Report, prompt: PromptId) -> Answer {
         let defaults = Answer::defaults_of(self.mapping.catalogue().prompt(prompt));
         self.answer(report, prompt, None, defaults, Vec::new())
@@ -489,6 +546,9 @@ pub(crate) fn check_value(mapping: &Mapping, schema: &str, value: &Value) -> Res
     }
 }
 
+const DISABLED_DOMAINS: &str = "disabledDomains";
+const NAMES_WITHOUT_DOMAIN: &str = "namesWithoutDomain";
+pub const DEFAULT_DOMAIN_FIELD: &str = "domain";
 const COORDINATOR: &str = "x:Coordinator";
 const COORDINATOR_DISABLED: &str = "Disabled";
 pub(crate) const IN_MEMORY_STORE: &str = "x:InMemoryStore";

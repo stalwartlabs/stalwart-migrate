@@ -11,6 +11,8 @@ mod self_check;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 
-pub use adapter::{DEFAULT_REFRESH, PathRewrite, SourceConfig, V016Source, trc_error};
-pub use open::{OpenError, SCHEMA_VERSION, SourceScope, StoreSchema, open_data_store};
+pub use adapter::{DEFAULT_REFRESH, LegacyV015, PathRewrite, SourceConfig, V016Source, trc_error};
+pub use open::{
+    OpenError, SCHEMA_VERSION, SourceScope, StoreSchema, V015_SCHEMA_VERSION, open_data_store,
+};
 pub use self_check::{ARCHIVED_ALIGNMENT, SelfCheckError, SelfCheckStage, self_check};

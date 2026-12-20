@@ -12,8 +12,14 @@ use roaring::RoaringBitmap;
 use state::{CursorMode, FailedDocument, StateStore};
 use tokio::sync::mpsc;
 
-use super::{AccountJob, parallel::WriteSlots, reader::Reader};
-use crate::orchestrator::{RegistryConverter, error::RunError, stats::add};
+use super::{
+    AccountJob,
+    parallel::WriteSlots,
+    reader::{Reader, advance},
+};
+use crate::orchestrator::{
+    RegistryConverter, error::RunError, stats::add, verify::MAX_ROWS_PER_COLLECTION,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScanFilter {
@@ -259,7 +265,52 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> AccountJob<'_, 
         Ok(())
     }
 
-    pub(super) async fn read_next(
+    pub(in crate::orchestrator) async fn rewrite(
+        &mut self,
+        documents: &[FailedDocument],
+    ) -> Result<(), RunError> {
+        for group in documents.chunk_by(|left, right| left.collection == right.collection) {
+            let Some(FailedDocument { collection, .. }) = group.first().copied() else {
+                continue;
+            };
+            if group.len() >= MAX_ROWS_PER_COLLECTION {
+                self.rewrite_collection(collection).await?;
+                continue;
+            }
+            let mut pending = group.iter().map(|document| document.document_id);
+            while let Some(mut batch) = self.read_next(collection, &mut pending).await? {
+                self.write_chunked(&mut batch, WriteMode::Replace).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn rewrite_collection(&mut self, collection: Collection) -> Result<(), RunError> {
+        let context = self.context;
+        let mut after = None;
+        loop {
+            context.check_shutdown()?;
+            let page = context
+                .retry(|| {
+                    context.source.scan(
+                        self.account_id,
+                        collection,
+                        after,
+                        context.options.tuning.batch_ops,
+                    )
+                })
+                .await?;
+            let Some(last) = advance(&page, collection, after)? else {
+                return Ok(());
+            };
+            after = Some(last);
+            context.report(Some(self.account_id), page.issues).await?;
+            let mut batch = page.batch;
+            self.write_chunked(&mut batch, WriteMode::Replace).await?;
+        }
+    }
+
+    pub(in crate::orchestrator) async fn read_next(
         &mut self,
         collection: Collection,
         pending: &mut impl Iterator<Item = u32>,
@@ -295,7 +346,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> AccountJob<'_, 
         result
     }
 
-    pub(super) async fn write_chunked(
+    pub(in crate::orchestrator) async fn write_chunked(
         &mut self,
         batch: &mut RecordBatch,
         mode: WriteMode,

@@ -20,9 +20,9 @@ use std::{
 };
 
 use model::{
-    AccountRef, BlobHash, Category, CategorySet, Collection, GlobalCategory, GlobalKey, Issue,
-    IssueKind, Pointer, QuotaUsage, RecordBatch, RegistryKey, Severity, ShareNotificationRecord,
-    SieveRecord, Source, Subject,
+    AccountRef, BlobHash, Category, CategorySet, Collection, Explanation, GlobalCategory,
+    GlobalKey, Issue, IssueKind, Pointer, QuotaUsage, RecordBatch, RegistryKey, Severity,
+    ShareNotificationRecord, SieveRecord, Source, Subject,
 };
 use roaring::RoaringBitmap;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -35,7 +35,9 @@ use state::{
 use super::{
     AbortOnDrop, RegistryConverter, Tuning,
     blob_check::check_each,
+    blobs::BlobPermits,
     context::issue_row,
+    damaged::read_matching,
     error::RunError,
     executor::for_each_bounded,
     job::{CONTAINER_COLLECTIONS, ITEM_COLLECTIONS, advance},
@@ -48,10 +50,11 @@ pub use global::GlobalCheck;
 use global::GlobalVerify;
 use registry::BlobProgress;
 
-const MAX_ROWS_PER_COLLECTION: u64 = 100;
+pub(super) const MAX_ROWS_PER_COLLECTION: usize = 100;
 const MAX_SHARE_ROWS: u64 = 100;
 const SAMPLE_MULTIPLIER: u32 = 2_654_435_761;
 const PERCENT: u32 = 100;
+const HELD_COPIES: u64 = 2;
 
 pub const MIN_SAMPLE_ACCOUNTS: usize = 16;
 
@@ -83,6 +86,24 @@ pub struct VerifyOptions {
     pub tuning: Tuning,
     pub retry: RetryPolicy,
     pub progress_interval: Option<Duration>,
+    pub blob_store: Option<VerifiedBlobStore>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifiedBlobStore {
+    Shared,
+    V1,
+    V016,
+}
+
+impl VerifiedBlobStore {
+    const fn name(self) -> &'static str {
+        match self {
+            VerifiedBlobStore::Shared => "the shared blob store",
+            VerifiedBlobStore::V1 => "the v1 blob store",
+            VerifiedBlobStore::V016 => "the v0.16 blob store",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +122,7 @@ struct Verifier<S, R, St, C> {
     converter: Arc<C>,
     options: VerifyOptions,
     shutdown: Shutdown,
+    blob_permits: BlobPermits,
     run_id: RunId,
     accepted: Option<RunId>,
     shares_retained: bool,
@@ -134,6 +156,7 @@ pub async fn verify<S: Source, R: Source, St: StateStore, C: RegistryConverter>(
         target,
         state,
         converter,
+        blob_permits: BlobPermits::new(options.tuning.blob_concurrency),
         options,
         shutdown,
         run_id: start.run_id,
@@ -238,10 +261,22 @@ fn document(collection: Collection, document_id: u32) -> Subject {
     }
 }
 
+#[derive(Default)]
+struct BlobBuffers {
+    refs: Vec<(BlobHash, u32)>,
+    hashes: Vec<BlobHash>,
+    source_refs: Vec<(BlobHash, u32)>,
+}
+
+struct AccountBlobs {
+    account_id: u32,
+    copied: bool,
+}
+
 struct CollectionFindings<'x> {
     findings: &'x mut Findings,
     collection: Collection,
-    reported: u64,
+    reported: usize,
     hidden: u64,
 }
 
@@ -542,6 +577,10 @@ impl<S: Source, R: Source, St: StateStore, C: RegistryConverter> Verifier<S, R, 
             .is_some_and(|state| state.phase == AccountPhase::Done);
         let since = state.as_ref().and_then(|state| state.full_run);
         let checkpoint = state.and_then(|state| state.checkpoint);
+        let blobs = AccountBlobs {
+            account_id,
+            copied: since.is_some() && checkpoint.is_some(),
+        };
         if checkpoint != Some(account.change_counter) {
             findings.add(
                 mismatch(
@@ -573,7 +612,7 @@ impl<S: Source, R: Source, St: StateStore, C: RegistryConverter> Verifier<S, R, 
             {
                 continue;
             }
-            self.verify_collection(account_id, collection, &explanations, findings)
+            self.verify_collection(&blobs, collection, &explanations, findings)
                 .await?;
         }
         self.verify_pointers(account_id, findings).await?;
@@ -631,11 +670,12 @@ impl<S: Source, R: Source, St: StateStore, C: RegistryConverter> Verifier<S, R, 
 
     async fn verify_collection(
         &self,
-        account_id: u32,
+        blobs: &AccountBlobs,
         collection: Collection,
         explanations: &Explanations,
         findings: &mut Findings,
     ) -> Result<(), RunError> {
+        let account_id = blobs.account_id;
         let limit = self.options.tuning.batch_ops;
         let policy = self.options.retry;
         let mut found = CollectionFindings {
@@ -646,8 +686,7 @@ impl<S: Source, R: Source, St: StateStore, C: RegistryConverter> Verifier<S, R, 
         };
         let mut seen = RoaringBitmap::new();
         let mut ids = Vec::new();
-        let mut refs = Vec::new();
-        let mut hashes = Vec::new();
+        let mut buffers = BlobBuffers::default();
         let mut after = None;
         loop {
             self.check_shutdown()?;
@@ -675,13 +714,21 @@ impl<S: Source, R: Source, St: StateStore, C: RegistryConverter> Verifier<S, R, 
                 },
             );
             if matches!(collection, Collection::Email | Collection::FileNode) {
-                self.verify_blobs(&target.batch, &mut refs, &mut hashes, &mut found)
-                    .await?;
+                self.verify_blobs(
+                    blobs,
+                    &page.batch,
+                    &target.batch,
+                    &mut buffers,
+                    explanations,
+                    &mut found,
+                )
+                .await?;
             }
             if let (RecordBatch::SieveScript(source), RecordBatch::SieveScript(target)) =
                 (&page.batch, &target.batch)
             {
-                self.verify_scripts(source, target, &mut found).await?;
+                self.verify_scripts(source, target, explanations, &mut found)
+                    .await?;
             }
         }
 
@@ -712,6 +759,7 @@ impl<S: Source, R: Source, St: StateStore, C: RegistryConverter> Verifier<S, R, 
         &self,
         source: &[SieveRecord],
         target: &[SieveRecord],
+        explanations: &Explanations,
         found: &mut CollectionFindings<'_>,
     ) -> Result<(), RunError> {
         let policy = self.options.retry;
@@ -725,12 +773,26 @@ impl<S: Source, R: Source, St: StateStore, C: RegistryConverter> Verifier<S, R, 
             if script.vacation.is_some() && copy.vacation.is_some() {
                 continue;
             }
-            let original = retry(policy, || self.source.read_blob(&script.blob_hash)).await?;
-            let copied = retry(policy, || self.target.read_blob(&copy.blob_hash)).await?;
+            let _reserved = self
+                .blob_permits
+                .reserve(
+                    (u64::from(script.size) + u64::from(copy.size)).saturating_mul(HELD_COPIES),
+                )
+                .await?;
+            let original = read_matching(&*self.source, policy, &script.blob_hash).await?;
+            let copied = read_matching(&*self.target, policy, &copy.blob_hash).await?;
+            let unreadable_but_same = original.is_none()
+                && copied.is_some()
+                && (script.blob_hash, script.size) == (copy.blob_hash, copy.size);
+            if unreadable_but_same {
+                continue;
+            }
             let original = original.as_ref().map(|blob| script_text(blob, script));
             let copied = copied.as_ref().map(|blob| script_text(blob, copy));
             if original.is_none() || original != copied {
-                found.differs(script.document_id, &["script"], "", false);
+                let explained =
+                    explanations.is_accepted_skip(Collection::SieveScript, script.document_id);
+                found.differs(script.document_id, &["script"], "", explained);
             }
         }
         Ok(())
@@ -882,12 +944,20 @@ impl<S: Source, R: Source, St: StateStore, C: RegistryConverter> Verifier<S, R, 
 
     async fn verify_blobs(
         &self,
+        blobs: &AccountBlobs,
+        source: &RecordBatch,
         batch: &RecordBatch,
-        refs: &mut Vec<(BlobHash, u32)>,
-        hashes: &mut Vec<BlobHash>,
+        buffers: &mut BlobBuffers,
+        explanations: &Explanations,
         found: &mut CollectionFindings<'_>,
     ) -> Result<(), RunError> {
+        let BlobBuffers {
+            refs,
+            hashes,
+            source_refs,
+        } = buffers;
         refs.clear();
+        source_refs.clear();
         batch.collect_blob_refs(refs);
         if refs.is_empty() {
             return Ok(());
@@ -895,16 +965,75 @@ impl<S: Source, R: Source, St: StateStore, C: RegistryConverter> Verifier<S, R, 
         hashes.clear();
         hashes.extend(refs.iter().map(|(hash, _)| *hash));
         let target = &*self.target;
-        let exist = check_each(self.options.retry, hashes, 0, |hash| async move {
-            target.blobs_exist(&[hash]).await
-        })
-        .await?;
-        for ((_, document_id), exists) in refs.iter().zip(exist) {
+        let policy = self.options.retry;
+        let exist = if self.options.scope == VerifyScope::Full {
+            let mut sizes = Vec::with_capacity(refs.len());
+            batch.collect_blobs(&mut sizes);
+            let sizes: FxHashMap<BlobHash, u64> = sizes.into_iter().collect();
+            let (sizes, permits) = (&sizes, &self.blob_permits);
+            check_each(policy, hashes, 0, |hash| async move {
+                if hash.matches(&[]) {
+                    return Ok(vec![true]);
+                }
+                let _reserved = permits
+                    .reserve(
+                        sizes
+                            .get(&hash)
+                            .copied()
+                            .unwrap_or_default()
+                            .saturating_mul(HELD_COPIES),
+                    )
+                    .await?;
+                Ok(vec![read_matching(target, policy, &hash).await?.is_some()])
+            })
+            .await?
+        } else {
+            check_each(policy, hashes, 0, |hash| async move {
+                target.blobs_exist(&[hash]).await
+            })
+            .await?
+        };
+        for ((hash, document_id), exists) in refs.iter().zip(exist) {
             if !exists? {
-                found.differs(*document_id, &["blob"], "", false);
+                if blobs.copied && source_refs.is_empty() {
+                    source.collect_blob_refs(source_refs);
+                }
+                let explained = explanations.is_accepted_skip(batch.collection(), *document_id)
+                    || explanations
+                        .get(batch.collection(), *document_id)
+                        .contains(&Explanation::DamagedBlob(*hash));
+                let copied = blobs.copied
+                    && !explanations.has_rows(batch.collection(), *document_id)
+                    && source_refs.contains(&(*hash, *document_id));
+                found.add(
+                    *document_id,
+                    self.lost_blob(blobs.account_id, hash, copied),
+                    explained,
+                );
             }
         }
         Ok(())
+    }
+
+    fn lost_blob(&self, account_id: u32, hash: &BlobHash, copied: bool) -> Box<str> {
+        let store = self
+            .options
+            .blob_store
+            .map_or("the blob store", VerifiedBlobStore::name);
+        let problem = match self.options.scope {
+            VerifyScope::Full => "is missing from it or does not match its hash",
+            VerifyScope::Sample { .. } => "is missing from it",
+        };
+        let message = if copied {
+            format!(
+                "blob {hash} of this object of account {account_id} was looked up in {store} and {problem}, although an earlier run copied this object: something outside the migration removed or changed the blob since, so this is not a migration error but something to investigate; restore the blob and run verify again"
+            )
+        } else {
+            format!(
+                "blob {hash} of this object of account {account_id} was looked up in {store} and {problem}"
+            )
+        };
+        message.into_boxed_str()
     }
 
     fn check_shutdown(&self) -> Result<(), RunError> {

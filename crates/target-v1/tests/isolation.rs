@@ -267,7 +267,7 @@ async fn shared_services_are_never_contacted() {
     );
     let hash = BlobHash(*blake3::hash(MESSAGE).as_bytes());
     target
-        .put_blob(&hash, Bytes::from_static(MESSAGE))
+        .put_blob(&hash, Bytes::from_static(MESSAGE), model::Seen::Unknown)
         .await
         .expect("blob");
     target

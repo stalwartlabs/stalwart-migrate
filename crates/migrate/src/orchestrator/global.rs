@@ -15,7 +15,11 @@ use serde_json::Value;
 use state::{MetaKey, RunId, StateStore};
 
 use super::{
-    BlobMode, RegistryConverter, RunKind, context::Context, error::RunError, registry::EnumValue,
+    BlobMode, RegistryConverter, RunKind,
+    blobs::{AbsentBlobs, SharedRead},
+    context::Context,
+    error::RunError,
+    registry::EnumValue,
     stats::add,
 };
 
@@ -246,6 +250,20 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                     GlobalBatch::Queue(messages) if self.options.blob_mode == BlobMode::Copy => {
                         self.copy_queue_blobs(messages, &mut page.issues).await?;
                     }
+                    GlobalBatch::Queue(messages) => {
+                        let absent = self
+                            .load_shared_blobs(
+                                messages
+                                    .iter()
+                                    .map(|message| (message.blob_hash, message.size))
+                                    .collect(),
+                                SharedRead::Discard,
+                            )
+                            .await?
+                            .absent;
+                        drop_absent_messages(messages, &absent, &mut page.issues);
+                        self.report_damaged_messages(messages, &mut page.issues);
+                    }
                     GlobalBatch::Reports(reports) => {
                         reports.iter_mut().for_each(convert_internal_report);
                     }
@@ -431,7 +449,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         messages: &mut Vec<QueuedMessageRecord>,
         issues: &mut Vec<Issue>,
     ) -> Result<(), RunError> {
-        let missing = self
+        let absent = self
             .copy_missing_blobs(
                 messages
                     .iter()
@@ -439,30 +457,58 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
                     .collect(),
             )
             .await?;
-        if missing.is_empty() {
-            return Ok(());
-        }
-        messages.retain(|message| {
-            let present = missing.binary_search(&message.blob_hash).is_err();
-            if !present {
-                issues.push(Issue::new(
-                    Severity::Error,
-                    IssueKind::Skipped,
-                    Subject::Registry(RegistryKey::new(
-                        QueuedMessageRecord::OBJECT,
-                        message.queue_id,
-                    )),
-                    format!(
-                        "the message blob {} is missing in the source; the queued message was not copied",
-                        message.blob_hash
-                    ),
-                )
-                .explaining(Explanation::Missing));
-            }
-            present
-        });
+        drop_absent_messages(messages, &absent, issues);
+        self.report_damaged_messages(messages, issues);
         Ok(())
     }
+
+    fn report_damaged_messages(&self, messages: &[QueuedMessageRecord], issues: &mut Vec<Issue>) {
+        issues.extend(
+            messages
+                .iter()
+                .filter(|message| self.damaged.contains(&message.blob_hash))
+                .map(|message| {
+                    self.damaged_blob(
+                        Subject::Registry(RegistryKey::new(
+                            QueuedMessageRecord::OBJECT,
+                            message.queue_id,
+                        )),
+                        message.blob_hash,
+                    )
+                }),
+        );
+    }
+}
+
+fn drop_absent_messages(
+    messages: &mut Vec<QueuedMessageRecord>,
+    absent: &AbsentBlobs,
+    issues: &mut Vec<Issue>,
+) {
+    if absent.is_empty() {
+        return;
+    }
+    messages.retain(|message| {
+        let Some(why) = absent.reason(&message.blob_hash) else {
+            return true;
+        };
+        issues.push(
+            Issue::new(
+                Severity::Error,
+                IssueKind::Skipped,
+                Subject::Registry(RegistryKey::new(
+                    QueuedMessageRecord::OBJECT,
+                    message.queue_id,
+                )),
+                format!(
+                    "the message blob {} {why}; the queued message was not copied",
+                    message.blob_hash
+                ),
+            )
+            .explaining(Explanation::Missing),
+        );
+        false
+    });
 }
 
 #[cfg(test)]

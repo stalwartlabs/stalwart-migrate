@@ -48,3 +48,5 @@ pub(crate) fn append_error(errors: &mut String, error: std::fmt::Arguments<'_>) 
     }
     let _ = errors.write_fmt(error);
 }
+
+pub(crate) use common::brand::email::logo_part;

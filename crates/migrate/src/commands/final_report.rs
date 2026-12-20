@@ -24,20 +24,33 @@ use state::{MetaKey, RegistryStatus, ReportFilter, ReportRow, RunId, SqliteState
 use super::{CommandError, report::render};
 use crate::{
     cli::ReportFormat,
-    orchestrator::{RunError, RunSummary},
+    orchestrator::{RunError, RunSummary, SourceVersion},
 };
 
 pub(super) const FINAL_REPORT_FILE: &str = "final-report.txt";
 
-pub(super) const CUTOVER_CHECKLIST: &str = "\
+const CUTOVER_STEPS: &str = "\
 Cutover checklist:
   1. Start the v1 server with the --target configuration.
   2. Check the v1 logs for errors.
   3. Check that the search index rebuild progresses: every copied object is queued for indexing.
   4. Tell users that OAuth clients must sign in again.
   5. Expect CalDAV, CardDAV and WebDAV clients to fetch their data once more.
-  6. Keep the v0.16 store until v1 is confirmed to work. With a shared blob store, going back to v0.16 now requires stalwart-migrate rollback into a new store.
 ";
+const KEEP_V016_STORE: &str = "  6. Keep the v0.16 store until v1 is confirmed to work. With a shared blob store, going back to v0.16 now requires stalwart-migrate rollback into a new store.
+";
+const KEEP_V015_STORE: &str = "  6. There is no rollback to v0.15. Keep the v0.15 store until v1 is confirmed to work; with a shared blob store it stops being complete as soon as v1 has been started, because v1 deletes blobs.
+  7. Tell the users listed as renamed to sign in with their new name, and users with app passwords or API keys to create new ones.
+  8. Configure v1: the v0.15 configuration was not migrated, except for the blob store, the host name and the DKIM keys of the export.
+";
+
+pub(super) fn cutover_checklist(source: SourceVersion) -> String {
+    let keep = match source {
+        SourceVersion::V015 => KEEP_V015_STORE,
+        SourceVersion::V016 => KEEP_V016_STORE,
+    };
+    format!("{CUTOVER_STEPS}{keep}")
+}
 
 const DOCUMENT_CHUNK: usize = 1024;
 
@@ -222,6 +235,7 @@ pub(super) async fn write_final_report<T: Target>(
     summary: &RunSummary,
     header: &[u8],
     target: &T,
+    source: SourceVersion,
 ) -> Result<bool, CommandError> {
     let state = SqliteState::open_read_only(dir)?;
     if state.meta(MetaKey::FinalDone).await?.is_none() {
@@ -263,7 +277,8 @@ pub(super) async fn write_final_report<T: Target>(
     let mut out = Vec::with_capacity(4096);
     writeln!(
         out,
-        "Final report of the v0.16 to v1 migration (run {})\n",
+        "Final report of the {} to v1 migration (run {})\n",
+        source.as_str(),
         summary.run_id
     )?;
     out.extend_from_slice(header);
@@ -286,7 +301,7 @@ pub(super) async fn write_final_report<T: Target>(
         outstanding.history_errors, outstanding.history_warnings
     )?;
     writeln!(out)?;
-    out.extend_from_slice(CUTOVER_CHECKLIST.as_bytes());
+    out.extend_from_slice(cutover_checklist(source).as_bytes());
     write_private(&dir.join(FINAL_REPORT_FILE), &out)?;
     Ok(true)
 }

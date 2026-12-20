@@ -7,7 +7,7 @@
 use crate::failpoint::failpoint;
 use std::mem;
 
-use model::{BlobCache, Issue, IssueKind, RecordBatch, Severity, Source, Target, WriteMode};
+use model::{Issue, IssueKind, RecordBatch, Severity, Source, Target, WriteMode};
 use state::StateStore;
 
 use super::AccountJob;
@@ -109,10 +109,9 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> ChunkWriter<'_,
         } = if context.options.blob_mode == BlobMode::Copy {
             context.copy_blobs(self.account_id, &mut batch).await?
         } else {
-            KeptBlobs {
-                cache: BlobCache::default(),
-                memory: None,
-            }
+            context
+                .load_shared_batch(self.account_id, &mut batch)
+                .await?
         };
         let mut pending = vec![(batch, mode)];
         while let Some((mut batch, mode)) = pending.pop() {

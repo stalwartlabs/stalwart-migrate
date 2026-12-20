@@ -37,6 +37,7 @@ version = 1
 [retired_enums]
 IndexDocumentType = "only used by the dropped Task variant IndexDocument"
 SearchTracingField = "only used by the dropped property Search.indexTracingFields"
+AlertEmailType = "variant selector of Alert.emailAlert, replaced by AlertChannelType through transform alert_channel"
 SpamLlmType = "variant selector of SpamLlm, replaced by SpamAiType through transform spam_llm_to_ai"
 
 [variants."x:DnsServer"]
@@ -60,6 +61,7 @@ Default = { transform = "in_memory_cluster" }
 autoUpdateFrequency = "autoUpdateInterval"
 enabled = "enable"
 resourceUrl = { transform = "webui_bundle" }
+urlPrefix = { transform = "app_url_prefix" }
 
 [properties."x:ArchivedSieveScript"]
 content = { drop = true }
@@ -82,11 +84,22 @@ serverHostname = "defaultHostname"
 [properties."x:Cache"]
 dnsRbl = "spamLookup"
 
+# v1.3 sends the notifications of an alert through one channel (transform
+# alert_channel maps emailAlert to the Email channel), styles calendar emails
+# and public pages through branding instead of custom templates, and always
+# serves RSVP links under CalendarScheduling.publicUrl.
+[properties."x:Alert"]
+emailAlert = { transform = "alert_channel" }
+
 [properties."x:CalendarAlarm"]
 fromEmail = "fromAddress"
+template = { drop = true }
 
 [properties."x:CalendarScheduling"]
 itipMaxSize = "maxItipSize"
+emailTemplate = { drop = true }
+httpRsvpTemplate = { drop = true }
+httpRsvpUrl = { drop = true }
 
 [properties."x:DmarcReport"]
 dateRangeBegin = "dateRangeStart"
@@ -305,8 +318,14 @@ pollingInterval = "pollInterval"
 [properties."x:DnsServerYandexCloud"]
 pollingInterval = "pollInterval"
 
+# Logos moved to the branding of each level in v1.3, which also enforces the
+# enable switch of domains that v0.16 ignored.
 [properties."x:Domain"]
 isEnabled = "enable"
+logo = { transform = "brand_logo" }
+
+[properties."x:Tenant"]
+logo = { transform = "brand_logo" }
 
 # Encryption at rest (v1.0.2): the cipher variants of EncryptionAtRest became
 # Enabled, and v1 selects the cipher from the public key (transform
@@ -329,6 +348,7 @@ compressionAlgorithm = { transform = "email_compression" }
 # oauth_client_scopes answer.
 [properties."x:OAuthClient"]
 clientId = { transform = "oauth_client_scopes" }
+logo = { convert = "compatible" }
 
 [properties."x:UserAccount"]
 encryptionAtRest = { transform = "encryption_at_rest" }
@@ -343,7 +363,7 @@ key = { transform = "public_key_encryption" }
 enabled = "enable"
 
 [properties."x:Enterprise"]
-logoUrl = { to = "logo", convert = "compatible" }
+logoUrl = { move = "x:Branding.logo" }
 
 [properties."x:FoundationDbStore"]
 clusterFile = { transform = "fdb_cluster" }
@@ -734,6 +754,7 @@ defaultDisplayName = "inherit"
 
 [defaults."x:Calendar"]
 defaultDisplayName = "inherit"
+maxAttendees = "inherit"
 
 [defaults."x:SieveUserInterpreter"]
 maxScriptSize = "inherit"

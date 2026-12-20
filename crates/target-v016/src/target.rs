@@ -34,7 +34,7 @@ pub struct V016Target {
     pub(crate) registry: RegistryStore,
     pub(crate) store: Store,
     pub(crate) shared_deletes: SharedDeletes,
-    server: OnceLock<Server>,
+    pub(crate) server: OnceLock<Server>,
     owned: OwnedPaths,
     pub(crate) claim: Option<TargetClaim>,
 }

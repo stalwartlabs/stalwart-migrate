@@ -17,16 +17,20 @@ use serde_json::Value;
 
 pub use answers::{Answer, AnswerIssue, Answers};
 pub use engine::{
-    DeferredUpdate, DeletePlan, Direction, Edition, Normalize, Options, Outcome, Owners,
-    Principals, Session, Singletons, SourceObject, TargetObject, ToolQuestions, unique_key,
-    unique_key_value,
+    DEFAULT_DOMAIN_FIELD, DefaultDomain, DeferredUpdate, DeletePlan, Direction, Edition, Normalize,
+    Options, Origin, Outcome, Owners, Principals, Session, Singletons, SourceObject, TargetObject,
+    ToolQuestions, unique_key, unique_key_value,
 };
 pub use error::{Error, Result};
 pub use ids::{Instance, JmapId, ObjectKey};
 pub use prompts::{Catalogue, PromptId};
 pub use report::{Change, DropReason, Entry, Level, Question, Report};
 
-use crate::{prompts::Catalogue as PromptCatalogue, rules::RuleSet, schema::Schema};
+use crate::{
+    prompts::Catalogue as PromptCatalogue,
+    rules::{PropertyRule, RuleSet},
+    schema::Schema,
+};
 
 const V016_SCHEMA: &str = "schema/v0.16.27.json.gz";
 const V1_SCHEMA: &str = "schema/v1.json.gz";
@@ -76,6 +80,17 @@ impl Mapping {
 
     pub fn load(dir: impl AsRef<Path>) -> Result<Self> {
         Self::load_inner(dir.as_ref())
+    }
+
+    /// Properties of a v0.16 singleton that rollback reads from another v1 singleton, as
+    /// `(v1 object, v0.16 object, v0.16 property)`.
+    pub fn reverse_moves(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.reverse.properties.iter().flat_map(|(from, rules)| {
+            rules.values().filter_map(|rule| match rule {
+                PropertyRule::Move { object, property } => Some((&**from, &**object, &**property)),
+                _ => None,
+            })
+        })
     }
 
     fn load_inner(dir: &Path) -> Result<Self> {

@@ -932,6 +932,21 @@ pub async fn put_queued_message(
         .expect("queued message");
 }
 
+pub async fn cut_message_blob(path: &Path, len: usize) {
+    let store = Store::build(rocks(path))
+        .await
+        .expect("open writable store");
+    let hash = BlobHash::generate(BLOB);
+    BlobStore::Store(store)
+        .put_blob(
+            hash.as_slice(),
+            BLOB.get(..len).expect("shorter than the message"),
+            CompressionAlgo::Lz4,
+        )
+        .await
+        .expect("cut blob");
+}
+
 pub async fn put_spam_classifier(path: &Path, weight: f32, last_trained_at: u64) {
     let store = Store::build(rocks(path))
         .await

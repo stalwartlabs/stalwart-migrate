@@ -189,6 +189,12 @@
     },
     {
       "change": "default_inherited",
+      "key": "x:Calendar",
+      "level": "info",
+      "path": "maxAttendees"
+    },
+    {
+      "change": "default_inherited",
       "key": "x:DmarcReportSettings",
       "level": "info",
       "path": "aggregateDkimSignDomain"
@@ -241,6 +247,27 @@
       "key": "x:ArchivedItem/b",
       "level": "warning",
       "path": "content",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:CalendarAlarm",
+      "level": "warning",
+      "path": "template",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:CalendarScheduling",
+      "level": "warning",
+      "path": "emailTemplate",
+      "reason": "no equivalent in the target version"
+    },
+    {
+      "change": "dropped",
+      "key": "x:CalendarScheduling",
+      "level": "warning",
+      "path": "httpRsvpTemplate",
       "reason": "no equivalent in the target version"
     },
     {
@@ -360,6 +387,12 @@
       "key": "x:Email",
       "level": "info",
       "path": "compressionAlgorithm"
+    },
+    {
+      "change": "moved",
+      "key": "x:Enterprise",
+      "level": "info",
+      "path": "logo"
     },
     {
       "change": "moved",
@@ -492,6 +525,12 @@
       "key": "x:Directory/b",
       "level": "info",
       "path": ""
+    },
+    {
+      "change": "transformed",
+      "key": "x:Domain/d",
+      "level": "info",
+      "path": "logo"
     },
     {
       "change": "transformed",
@@ -646,7 +685,6 @@
       "source": "x:Tenant/d",
       "value": {
         "createdAt": "2024-01-01T00:00:00Z",
-        "logo": null,
         "name": "s4",
         "permissions": {
           "@type": "Inherit"
@@ -662,6 +700,9 @@
       "value": {
         "allowRelaying": false,
         "allowScimProvisioning": false,
+        "branding": {
+          "logo": "s9"
+        },
         "certificateManagement": {
           "@type": "Manual"
         },
@@ -671,7 +712,6 @@
           "@type": "Manual"
         },
         "enable": true,
-        "logo": "s9",
         "name": "s5",
         "subAddressing": {
           "@type": "Enabled"
@@ -846,8 +886,8 @@
       "key": "x:Alert/c",
       "source": "x:Alert/c",
       "value": {
-        "emailAlert": {
-          "@type": "Enabled",
+        "channel": {
+          "@type": "Email",
           "body": "s2",
           "subject": "s2",
           "to": {
@@ -1115,6 +1155,13 @@
       }
     },
     {
+      "key": "x:Branding",
+      "source": "x:Enterprise",
+      "value": {
+        "logo": "https://x.example/v1/chat/completions"
+      }
+    },
+    {
       "key": "x:Cache",
       "source": "x:Cache",
       "value": {
@@ -1140,7 +1187,6 @@
       "value": {
         "defaultDisplayName": "s4",
         "defaultHrefName": null,
-        "maxAttendees": 20,
         "maxCalendars": 100,
         "maxEventNotifications": 5,
         "maxEvents": 100,
@@ -1156,8 +1202,7 @@
         "allowExternalRcpts": true,
         "fromAddress": null,
         "fromName": "Stalwart Calendar",
-        "minTriggerInterval": 3600000,
-        "template": "s2"
+        "minTriggerInterval": 3600000
       }
     },
     {
@@ -1165,11 +1210,9 @@
       "source": "x:CalendarScheduling",
       "value": {
         "autoAddInvitations": true,
-        "emailTemplate": "s0",
         "enable": false,
         "httpRsvpEnable": true,
         "httpRsvpLinkExpiry": 0,
-        "httpRsvpTemplate": "s2",
         "maxRecipients": 100
       }
     },
@@ -1438,8 +1481,7 @@
         "licenseKey": {
           "@type": "File",
           "filePath": "s5"
-        },
-        "logo": "https://x.example/v1/chat/completions"
+        }
       }
     },
     {

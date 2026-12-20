@@ -360,6 +360,14 @@ impl StateStore for SqliteState {
         self.call(move |conn| ops::add_blobs(conn, run_id, &blobs))
     }
 
+    fn blobs(
+        &self,
+        after: Option<BlobHash>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<BlobHash>>> + Send {
+        self.call(move |conn| ops::blobs(conn, after, limit))
+    }
+
     fn global_cursor(
         &self,
         name: Box<str>,
@@ -430,6 +438,22 @@ impl StateStore for SqliteState {
         self.call(move |conn| ops::reports(conn, &filter))
     }
 
+    fn damaged_reports(&self) -> impl Future<Output = Result<Vec<ReportRow>>> + Send {
+        self.call(ops::damaged_reports)
+    }
+
+    fn renew_reports(
+        &self,
+        run_id: RunId,
+        rows: Vec<ReportRow>,
+    ) -> impl Future<Output = Result<ReportsAdded>> + Send {
+        self.call(move |conn| ops::renew_reports(conn, run_id, rows))
+    }
+
+    fn delete_reports(&self, ids: Vec<i64>) -> impl Future<Output = Result<()>> + Send {
+        self.call(move |conn| ops::delete_reports(conn, &ids))
+    }
+
     fn report_counts(
         &self,
         run_id: Option<RunId>,
@@ -444,6 +468,10 @@ impl StateStore for SqliteState {
         limit: u32,
     ) -> impl Future<Output = Result<Vec<FailedDocument>>> + Send {
         self.call(move |conn| ops::failed_documents(conn, after_run, from, limit))
+    }
+
+    fn mismatched_documents(&self) -> impl Future<Output = Result<Vec<FailedDocument>>> + Send {
+        self.call(ops::mismatched_documents)
     }
 
     fn account_errors(

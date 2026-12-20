@@ -29,7 +29,7 @@
 </p>
 
 
-`stalwart-migrate` moves the data of a [Stalwart Mail and Collaboration Server](https://stalw.art) v0.16.27 deployment to Stalwart v1, and can move it back again if the upgrade has to be reverted. It writes stores for Stalwart v1.2.3 and later.
+`stalwart-migrate` moves the data of a [Stalwart Mail and Collaboration Server](https://stalw.art) v0.16.27 or v0.15 deployment to Stalwart v1.3.1 or later. A migration from v0.16 can also be moved back again if the upgrade has to be reverted. This document describes the migration from v0.16; [Migrating from v0.15](#migrating-from-v015) lists what differs for v0.15.
 
 Stalwart v1 changes the on-disk layout of the data store, so a v0.16 store cannot be upgraded in place. The tool instead copies every account, message, calendar, address book, file and setting from the running v0.16 store into a new, empty v1 store, converting each object with the v1 code as it goes. The copy can be repeated while v0.16 keeps serving users; each repetition transfers only what changed, so the final switch needs only a short downtime window.
 
@@ -57,7 +57,7 @@ Users notice little of the switch, because the tool preserves the identifiers th
 
 Settings are converted by name from the v0.16 schema to the v1 schema. Most conversions are automatic. The few that involve a change of behaviour (OpenID Connect directories, client address detection behind a reverse proxy, AI models and several others) are presented to the operator by `prepare`, which explains the difference and records the decision. Every setting or object that cannot be represented in v1 is listed in the run report. The full list of schema differences between the two versions is in [SCHEMA_CHANGES.md](SCHEMA_CHANGES.md).
 
-The tool does not migrate in place, does not upgrade older v0.16 releases, and does not modify any external service that v0.16 uses: search engines, in-memory and lookup stores, directories, cluster coordinators and telemetry stores are never opened. The only change it ever makes outside the new v1 store concerns the learned spam filter model in a shared blob store, described in [Shared blob stores](#shared-blob-stores).
+The tool does not migrate in place, does not upgrade older v0.16 releases, and does not modify any external service that v0.16 uses: search engines, in-memory and lookup stores, directories, cluster coordinators and telemetry stores are never opened. The only changes it ever makes outside the new v1 store are the ones to a shared blob store described in [Shared blob stores](#shared-blob-stores).
 
 ### Supported stores
 
@@ -77,7 +77,7 @@ The settings and data of every feature are migrated, including tenants, AI model
 
 Before the migration starts, the deployment must meet these conditions:
 
-- The source runs Stalwart v0.16.27. Earlier 0.16 releases must be upgraded to 0.16.27 first.
+- The source runs Stalwart v0.16.27, or any v0.15 release, v0.15.0 to v0.15.5, which share one store format (tested with v0.15.5). Earlier 0.16 releases must be upgraded to 0.16.27 first.
 - The target is a new, empty store: a new PostgreSQL or MySQL database, a new FoundationDB cluster, or a new RocksDB directory or SQLite file. A PostgreSQL database may contain extensions and the schemas of other applications, provided those schemas are not on the search path of the user the tool connects as.
 - There is room for a second copy of the data store. With a shared external blob store, only the data store is duplicated, because message bodies and files stay where they are.
 - Every v0.16 node is stopped for the final run. Incremental runs before it can read a live server.
@@ -261,7 +261,7 @@ stalwart-migrate prepare \
   --state /var/lib/stalwart-migrate
 ```
 
-The questions are grouped in sections (Target, Data categories, Authentication, Network, AI and spam filtering, Other settings). Each question shows how v0.16 behaved, how v1 behaves, and, where one exists, a recommendation. Pressing Enter accepts the value in brackets. The data categories to migrate are always asked, with every category selected by default. When v0.16 keeps its blobs in an external blob store, `prepare` also asks whether v1 reuses it (recommended, no copy) or every blob is copied into the target; blobs kept in the v0.16 data store are always copied, without a question.
+The questions are grouped in sections (Target, Data categories, Authentication, Network, AI and spam filtering, Other settings). Each question shows how v0.16 behaved, how v1 behaves, and, where one exists, a recommendation. Pressing Enter accepts the value in brackets. The data categories to migrate are always asked, with every category selected by default. An external blob store is shared with v1 without a question, and blobs kept in the v0.16 data store are always copied. `prepare` asks about the blobs only when it is given a `--target-path-map` that moves a file system blob store to another directory, which needs a copy (see [Shared blob stores](#shared-blob-stores)).
 
 The v1 edition is not asked: it is the build of the tool, which must match the build of the v1 server (see [Installation](#installation)). An `answers.toml` written by an earlier version may still name an edition in `[global.edition]`; `prepare` and `run` refuse one that names the other build, and `prepare` drops it when it rewrites the file.
 
@@ -284,6 +284,8 @@ The remaining questions appear only when the v0.16 settings contain the object c
 | New permissions | custom roles grant permissions that have new v1 counterparts |
 | OAuth client scopes | OAuth clients are migrated: which scopes they may request in v1 (mail, contacts, calendars and files by default, full access, or sign-in only), since v0.16 clients had no scopes |
 | Encryption at rest | an account has encryption at rest enabled: whether newly encrypted messages carry protected headers, as new v1 settings do, or none, as in v0.16 |
+| Default domain | the source is a v0.15 store with account, group or list names that are not email addresses (see [Migrating from v0.15](#migrating-from-v015)) |
+| Disabled domains | a domain is disabled: migrate the disabled domains, which the question names, as enabled, so they work as in v0.16 (recommended), or keep them disabled, so v1 refuses their mail and sign-ins |
 | Changed defaults | settings still hold a v0.16 default that changed in v1: keep every v0.16 default, adopt every v1 default, or follow the recommendation per setting |
 
 When every question has an answer, `prepare` prints a summary with the number of objects to write, the objects dropped, warnings and errors. With an external blob store and the `spam_model` category, the summary also states that the final run overwrites the spam models in that blob store (see [Shared blob stores](#shared-blob-stores)). After confirmation it writes two files into the state directory:
@@ -291,7 +293,7 @@ When every question has an answer, `prepare` prints a summary with the number of
 - `answers.toml`, the decisions, which later runs read without asking. It can be edited by hand. The changed defaults answer also takes an `overrides` table, which `prepare` never asks for, mapping an object type and setting to `"pin"` (keep the v0.16 default) or `"inherit"` (adopt the v1 default), for example `overrides = { "x:SpamPyzor.enable" = "inherit" }`. The settings concerned are the changes marked `changed default pinned` or `replaced by the new default` in `prepare-report.txt`.
 - `prepare-report.txt`, the plan: the summary, every dropped object and every change applied to the settings.
 
-`run` refuses to start while a question is unanswered, so `prepare` must be run again when a later change to the v0.16 settings raises a new question. Without a terminal, for example in a CI job or after editing `answers.toml`, `prepare --non-interactive` validates the existing answers, prints the summary and writes the report; it exits with status 1 while questions remain open.
+`run` refuses to start while a question is unanswered, so `prepare` must be run again when a later change to the v0.16 settings raises a new question. The first domain disabled after `prepare` is such a change: the final run then stops and names the `disabled_domains` question. Run `prepare` again shortly before `run --final`, so that the maintenance window does not start with an open question. Without a terminal, for example in a CI job or after editing `answers.toml`, `prepare --non-interactive` validates the existing answers, prints the summary and writes the report; it exits with status 1 while questions remain open.
 
 ## Migrating with downtime
 
@@ -369,15 +371,135 @@ When the final run reports errors or its verification fails, the migration is no
 
 ## Shared blob stores
 
-When v0.16 keeps message bodies, attachments and files in an external blob store, v1 can read the same blobs under the same keys, so the recommended answer in `prepare` is to reuse the store. The tool then copies no blob contents: it writes only the data store entries that link each object to its blob. This saves both time and the storage of a second copy.
+When v0.16 keeps message bodies, attachments and files in an external blob store, v1 can read the same blobs under the same keys, so both versions share the store unless you choose otherwise. The tool then copies no blob contents: it writes only the data store entries that link each object to its blob. This saves both time and the storage of a second copy.
 
-The tool never deletes or modifies anything in a blob store that v0.16 uses. In a shared store it only adds new keys: sieve scripts, which v1 stores in a different form, and blobs copied in copy mode, which are written under content-addressed keys that already describe the same bytes.
+Before the final run, the tool never deletes or overwrites anything in a blob store that the old server uses. Earlier runs only add keys that do not exist yet, under the hash of their content: Sieve scripts, which v1 stores in a different form. A key can already exist, because v0.16 stores a script uploaded over JMAP under the same hash; such a blob is left as it is and used when v1 can read it. The final run makes three changes to existing keys: it rewrites the blobs that v1 would misread, it writes Sieve script blobs again that are missing, incomplete or misread by v1, and it replaces the spam filter models.
 
-The learned spam filter models are the only exception. v0.16 and v1 store the classifier and trainer models under the same fixed keys but in incompatible formats, so v1 cannot read the v0.16 model and the reverse. For this reason the `spam_model` category is copied only at the very end of `run --final`: after finalizing, after the verification has passed, and immediately before the migration is marked done, with v0.16 stopped. At that point the tool writes the converted model over the v0.16 model in the shared store, or deletes a model kind that the source does not have. Incremental runs, and final runs that fail or do not finalize, never touch these keys. The overwrite is recorded in the run report and announced in the `prepare` summary. Excluding `spam_model` leaves the v0.16 model in place, which v1 cannot load; deleting the two keys (`STALWART_SPAM_CLASSIFIER_MODEL.lz4` and `STALWART_SPAM_TRAIN_DATA.lz4`) lets v1 train a new model from the spam training samples.
+**Before the final run, make the store recoverable.** Turn on versioning of the S3 bucket, blob versioning or soft delete of the Azure storage account, or take a snapshot of the file system or database that holds the blobs. Every object that the final run overwrites can then be restored to its original bytes. Check the rights of the key that v1 gets as well, because the tool does not write test objects: an S3 key needs `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:ListBucket` and `s3:GetBucketLocation`. Earlier runs need `s3:PutObject` too, unless they exclude `sieve`.
+
+**Every overwrite is checked.** The key of a blob is the hash of its content. The tool writes a blob only when the content it has matches the key, leaves a stored blob alone when that one already matches and the new server can read it, and reads every blob that it replaced back. When the stored blob cannot be read, for example because of a timeout or a missing right, the tool tries again and then fails with the key of the blob instead of writing. Each replacement is a single step for the store: one `PUT` with the full length in S3, one commit in Azure, one statement in a database, and in a file system a temporary file that is written to disk, read back and then renamed over the old one, with the same owner and mode. When the tool cannot keep the owner, or the file is a link to a file that does not exist, it leaves the file as it is and reports it. An interruption therefore leaves the old or the new blob, and repeating the run completes the work.
+
+**FoundationDB.** A blob of more than about 3 MB does not fit into one FoundationDB transaction, so it cannot be replaced in a single step. This applies to blobs in FoundationDB that v1 shares with the old server, also as one shard of a sharded blob store. When such a blob has to be written again, the tool leaves it untouched, reports its key and size, and the final run fails. Smaller blobs are replaced as in the other stores.
+
+**Sieve scripts between runs.** The old server does not know that v1 needs the Sieve script blobs, so its blob cleanup may delete them between runs. The final run, with the old server stopped, checks the scripts of every account, also of accounts that did not change, and writes the missing ones again. Every script blob is written to a temporary file and renamed, or with the single write of the object store or database, so an interruption leaves no partial blob. When the process is killed, it can leave an unfinished file that ends in `.tmp` next to the blob; no server reads it, and it can be deleted once no tool is running.
+
+**Blobs without a marker.** v0.16 and v1 end every stored blob with a marker byte that tells how it is compressed. v0.15 wrote no marker when the compression of the store was off, and an upgrade from v0.15 to v0.16 leaves those blobs as they are. v1 reads most of them correctly, but one whose last byte happens to be a marker (`00`, `a0` to `a2` or `b0` to `b2`) would lose that byte or become unreadable. v0.16 has the same problem with those ending in `00` or `a1`. The tool finds them by comparing the hash of the stored bytes with the key, which is the hash of the original content. In copy mode they are copied whole. In a shared store, incremental runs only record them, and the final run writes each one again with a marker, once v0.16 is stopped, and reports how many it rewrote. A run that is killed may leave files ending in `.tmp` in a file system blob store, which can be deleted after the final run. Other blobs and keys that are not content hashes are never touched. For this check the tool reads every referenced blob once, also in a shared store, and unchanged objects are not read again by later runs.
+
+**Blobs that cannot be read.** When a blob exists but cannot be decoded, the tool reports an error for each object that needs it, skips that object and copies everything else. The object is then not in v1, or only in the state in which an earlier run copied it. Every later run reads the blob again, and copies the object once that works. The final run does not complete until the blob is repaired, the object is deleted, or the loss is accepted with `--allow-errors`. This applies to shared stores as well, because the tool reads every referenced blob once for the marker check described above.
+
+**Blobs whose content does not match their key.** The tool compares the content of every message, file and script that it reads with its key. When they differ, it reads the blob again a few times, because the store may have answered wrongly once. When they still differ, the stored copy is probably damaged, for example cut short by an earlier disk problem or a restored backup:
+
+- A message or a file is migrated as it can be read, with a warning that names the account, the object and the blob. Every later run reads these blobs again. When the content is right by then, the tool writes the object again with correct metadata and drops the warning.
+- A script is not written, and the tool reports an error. A later run copies it once its content is right.
+- The final run stops before it finalizes while the content of any migrated object still does not match, and names each object and its blob. The tool cannot tell old damage from a store that keeps answering wrongly, so this needs a decision: restore the blob in the old store from a backup, delete the object, or accept the damage with `--allow-errors`. The report then lists every accepted object. Incremental runs warn about these objects, so deal with them before the downtime.
+- A blob that the final run would have to rewrite is left as it is, and the final run fails while a migrated object still needs it.
+
+`run --final` verifies a sample of the accounts by default, so it does not look at every object. Add `--verify-full` where the downtime allows it: the verification then compares every object of every account, and takes about as long as `verify --full` takes after an incremental run, which can be measured beforehand.
+
+Do not change the compression setting of the blob store while a migration is in progress.
+
+**Spam filter models.** v0.16 and v1 store the classifier and trainer models under the same fixed keys but in incompatible formats, so v1 cannot read the v0.16 model and the reverse. For this reason the `spam_model` category is copied only at the very end of `run --final`: after finalizing, after the verification has passed, and immediately before the migration is marked done, with v0.16 stopped. At that point the tool writes the converted model over the v0.16 model in the shared store, or deletes a model kind that the source does not have. Incremental runs, and final runs that fail or do not finalize, never touch these keys. The overwrite is recorded in the run report and announced in the `prepare` summary. Excluding `spam_model` leaves the v0.16 model in place, which v1 cannot load; deleting the two keys (`STALWART_SPAM_CLASSIFIER_MODEL.lz4` and `STALWART_SPAM_TRAIN_DATA.lz4`) lets v1 train a new model from the spam training samples.
 
 Once v1 runs on a shared blob store, the original v0.16 store is no longer a safe fallback. v1 deletes blobs that it no longer references, including blobs that the stale v0.16 store still links to, and the spam model keys now hold the v1 format. Returning to v0.16 after the switch therefore goes through [`rollback`](#rolling-back-to-v016) into a new store.
 
-When the v0.16 blobs are stored in the data store itself, they are always copied, even if `prepare` recorded the reuse answer, and the run logs a warning to that effect.
+Only a file system blob store can be copied, and only when `--target-path-map` moves it to another directory, for every shard if it is sharded. `prepare` asks whether to copy or to reuse the blobs when it is run with such a `--target-path-map`, the same one that `run` gets; in all other cases the blobs are shared without a question. The directory must be a different one: a path that leads to the same directory, for example through a second mount or a symbolic link, counts as the shared store, and the tool refuses a directory inside the other. The reverse is refused as well: with the reuse answer, `--target-path-map` must not move the blob store to another directory, where v1 would not find the blobs. With S3, Azure or a directory that is not moved, v1 gets the same blob store definition as the old server, so there is nothing to copy. When the plan of an earlier version answers the question with copy there, the tool logs a warning and shares the store. To give v1 an object store of its own, copy the bucket with the tools of the provider after the final run and change the store definition in v1.
+
+When the blobs are stored in the data store itself, they are always copied, without a question. When the plan says reuse, the run logs a warning.
+
+## Migrating from v0.15
+
+A v0.15 store is migrated to v1 directly, without upgrading to v0.16 first. The commands, the incremental runs, the final run and the verification are the same as for v0.16; the tool recognises a v0.15 store by its schema version. These points differ:
+
+- **Configuration is not migrated.** v0.15 keeps its settings in a TOML file and in a format that v1 does not share, so the v1 server has to be configured again, including listeners, TLS certificates, external directories, routing and spam filter settings. v1 creates its default listeners only when it starts without any, so when one is added in recovery mode, add all the others that are needed as well. Only the DKIM keys, the blob store definition and the default host name are carried over, from an [export](#preparing-the-source).
+- **All other data is migrated:** accounts, groups, mailing lists, domains, tenants, roles, quotas, password hashes, TOTP secrets, OAuth clients, encryption at rest keys, and all mail, calendars, contacts, files, Sieve scripts, identities, push subscriptions, archived items, spam training samples and spam models, and in the final run the queue and scheduled tasks.
+- **There is no rollback to v0.15.** `rollback` refuses a v1 store that was migrated from v0.15, which it recognises by the built-in v0.15 roles in it or by the `--forward-state` of the migration. It cannot recognise the store when these roles were deleted in v1 or not migrated and no `--forward-state` is given; do not roll back such a server either.
+- **v0.15 can be started again until v1 has been started.** The tool never writes to the v0.15 data store. With a shared blob store this also holds after the final run, with two limits. The final run replaces the spam models, which v0.15 cannot read: its classifier stays off until a new model is trained from the stored samples with `GET /api/spam-filter/train/reset`. When the compression of the blob store was off, v0.15 also returns the blobs that the final run [wrote again with a marker](#shared-blob-stores) in a damaged form, so the messages and files concerned cannot be read correctly. The report has their number. With compression on, all messages, files and Sieve scripts stay intact. Once v1 has been started on a shared blob store, it deletes blobs that v0.15 still needs, so v0.15 must not be started on it any more.
+
+### Preparing the source
+
+`--source` names a JSON file that defines the v0.15 data store in the [format that v0.16 uses](#configuration-files). A v0.15 store does not record where its blobs are, so the tool needs their location as well. Both can be written by hand or taken from the `migrate_v016.py` script of the v0.16 upgrade, which is in the [Stalwart repository](https://github.com/stalwartlabs/stalwart/blob/main/resources/scripts/migrate_v016.py). It needs Python 3 with the `requests` module. With v0.15 running:
+
+```sh
+python3 migrate_v016.py dump --url https://mail.example.org --username admin --password <password>
+echo '[]' > no-principals.json
+python3 migrate_v016.py convert --settings settings.json --principals no-principals.json --keep-paths
+```
+
+This writes `config.json`, the data store definition, and `export.json`, with the blob store definition, the DKIM keys and the default host name. The script is used here only to export these definitions. The accounts and all other data are read from the store itself, which is why the list of principals is replaced with an empty one: the script stops on principals that it cannot convert. `settings.json`, `principals.json` and `export.json` contain secrets; delete them after the migration.
+
+`prepare`, `run` and `verify` all take the following options, and need at least one of them for a v0.15 source:
+
+| Option | Use |
+|---|---|
+| `--v015-export <FILE>` | The `export.json` of the script: the blob store definition, the DKIM keys and the default host name. Without it, v1 has no DKIM keys and sends messages without a signature. Add the keys in v1, or turn on automatic DKIM management for each domain, and publish the new keys in DNS before v1 sends mail. The report has a reminder. The default host name and the default domain must then be set in v1 as well; until then, users sign in only with their full address, such as `alice@example.org`. |
+| `--v015-blob-store <FILE>` | A JSON file with the blob store definition, in the format of the v0.16 `BlobStore` object, or `{"@type": "Default"}` when the blobs are in the data store. It takes precedence over the export. |
+
+The script writes `Default` for a sharded blob store or one it does not know. The tool therefore checks that a sample of the referenced blobs exists before it does anything else, and refuses to start when blobs are missing; define the store with `--v015-blob-store` in that case. With a shared blob store, the first run reads every message from it once, 16 at a time, so its duration depends on the round trip time to the store: measured with 10,000 messages, it took 12 seconds at 5 ms, 35 seconds at 20 ms and 81 seconds at 50 ms. Later runs read only new messages.
+
+```sh
+stalwart-migrate prepare \
+  --source config.json \
+  --v015-export export.json \
+  --state /var/lib/stalwart-migrate
+
+stalwart-migrate run \
+  --source config.json \
+  --v015-export export.json \
+  --target /etc/stalwart-v1/config.json \
+  --state /var/lib/stalwart-migrate
+
+stalwart-migrate verify \
+  --source config.json \
+  --v015-export export.json \
+  --target /etc/stalwart-v1/config.json \
+  --state /var/lib/stalwart-migrate
+```
+
+### Timing test against a live server
+
+A first copy can be made while v0.15 keeps serving users, to measure how long the migration takes before a date is chosen:
+
+```sh
+stalwart-migrate prepare \
+  --source config.json \
+  --v015-export export.json \
+  --state /var/lib/stalwart-migrate
+
+stalwart-migrate run \
+  --source config.json \
+  --v015-export export.json \
+  --target /etc/stalwart-v1/config.json \
+  --state /var/lib/stalwart-migrate \
+  --exclude sieve
+```
+
+- Leave out `--final`. Without `sieve`, such a run writes nothing to a shared blob store: the scripts are the only blobs that a run before the final one adds to it.
+- The tool can use credentials that only read: a database user with the `SELECT` right on the v0.15 tables, and for S3 a key with `s3:GetObject`, `s3:GetBucketLocation` and `s3:ListBucket`. v1 gets the blob store definition of the source, so a read-only key must be replaced before the final run.
+- Never start v1 on the result. On a shared blob store it would delete blobs that v0.15 still needs.
+- The test is not wasted: later runs with the same `--target` and `--state`, without `--exclude sieve`, copy only what is missing or changed, up to the final run.
+- Memory grows with the number of accounts and spam training samples, because the tool holds the directory in memory. With 100,000 accounts, one Sieve script each, and 50,000 spam samples on RocksDB, `prepare` used 1.3 GB at its peak, the first run 3.4 GB, a later run without changes 1.6 GB, the final run 2.7 GB and `verify` 2.4 GB. Plan 0.5 GB plus 4 GB for every 100,000 accounts, and more for blobs copied in parallel, when the tool runs on the host of the old server.
+- Blobs that are copied, and blobs that `--verify-full` or `verify --full` read back, share a budget of 16 MB per blob slot. With the default 16 slots the budget is 256 MB. A `--blob-concurrency` below 16 lowers it to 16 MB per slot; a value above 16 lets more blobs run in parallel within the same 256 MB. A blob larger than the whole budget is handled alone. Copying reserves each blob's size once and a full verification twice, but the process uses more than the budget at its peak. In release-build tests with the defaults and blobs of up to 85 MB, a run without blobs to copy peaked at about 0.13 GB. A final run that rewrote 0.7 to 2.6 GB of blobs in a shared S3 store peaked at 0.65 to 1 GB, a first run that copied 1.8 GB between file system stores at 1.4 GB, and `--verify-full` at 0.25 to 0.45 GB. Plan about 1.5 GB for blobs on top of the figures above. Peak memory also grows with the largest blob, which is held both as read and as decoded: with blobs much larger than 85 MB, such as a 500 MB attachment, plan at least three times the size of the largest blob when that is more than 1.5 GB.
+
+The test shows the duration of the first copy and the load on the old server. It does not measure the downtime of the final run, which stops v0.15, copies the last changes, the queue and the tasks, checks the Sieve scripts of every account, rewrites blobs that v1 would misread and verifies the result.
+
+### What changes for users
+
+- **Account names.** Names in v1 are email addresses. An account, group or list named `alice` takes the first of its own addresses whose local part is `alice`, such as `alice@example.org`. Without such an address it becomes `alice@<default domain>`, and `prepare` asks for that domain only when a name needs it. When the address already belongs to another principal, the account gets another name. Every renamed account is listed in the report, because its CalDAV, CardDAV and WebDAV addresses contain the name and change with it: `/dav/cal/alice` becomes `/dav/cal/alice%40example.org`, so these clients must be set up again.
+- **App passwords and API keys** do not work in v1. They are dropped and reported per account, and users create new ones.
+- **Accounts with TOTP** sign in with their password and code in a browser. Mail clients that appended the code to the password (`password$code`) need an app password in v1.
+- **Permissions** are converted by name, and permissions without an equivalent in v1 are reported. Permissions that were granted to an account itself or through a custom role give it nothing in v1 that it could not do in v0.15; what its tenant or another role withheld is denied in v1 and reported. There are two exceptions. First, members of the built-in roles get the v1 versions of these roles. These include rights for what v1 added and for managing their own API keys and archived items, and for tenant administrators also the DNS servers, ACME providers, OAuth clients and DKIM signatures of their own tenant, while they can no longer test messages against the spam filter or read the DMARC, TLS and ARF reports received from other servers. The same applies to the limit of a tenant that holds the Tenant Administrator role: an account of that tenant whose own custom role grants access to these reports loses it, because v1 gives no account more than its tenant has. Grant the permission to the tenant in v1 to restore it. Second, some denials cannot be expressed in v1; the report lists them with a warning for each affected account, role or group. The main case is `authenticate-oauth`: v1 has no permission for OAuth sign-ins, so an account that could sign in with a password but not over OAuth can use both in v1. Where several v0.15 permissions became one in v1, the v1 permission is denied only when the account held none of them; otherwise the report names what it can now also do. A group that could not receive mail is denied `emailReceive`.
+- **Denials on tenants.** v0.15 ignored permissions that were denied to a tenant, directly or by a role that the tenant holds, while v1 enforces them. The tool drops the denials that had no effect, so accounts do not lose a right such as IMAP access, and reports each one. When such a denial comes from a role, the tenant keeps its built-in roles, and what its custom roles granted is written into the tenant itself, which then no longer follows changes of those custom roles. If such a tenant holds the System Administrator role of v0.15, it gets the User and Tenant Administrator roles of v1 instead, and the remaining permissions of that role are written into the tenant. It does not get the permissions new in v1 that only administrators of the server have, such as those for branding.
+- **Tenants.** In v1 an account, group or list of a tenant can only use a domain of the same tenant. When v0.15 has one whose domain belongs to another tenant or to none, it is reported as an error and the final run stops. Move the domain or the account in v0.15 and run the tool again.
+- **The fallback administrator** of the v0.15 configuration file is not migrated. Sign in to v1 with a migrated administrator account, or set `STALWART_RECOVERY_ADMIN` for the first start.
+- **Creation dates.** v0.15 does not record when an account was created, so v1 shows 1 January 1970.
+
+Received DMARC, TLS and ARF reports, the outbound report aggregation, telemetry history and the spam training samples of deleted accounts are dropped and listed in the report.
+
+## File names with percent signs
+
+v0.15 and v0.16 store the name of a file created over WebDAV as it appears in the URL: a client that uploads `My File.txt` leaves a file named `My%20File.txt` in the store. These servers also return that name in URLs, so WebDAV clients show `My File.txt`, while JMAP shows `My%20File.txt`. v1 stores the real name. The migration therefore decodes these names, so clients see the same files under the same URLs. A file that a JMAP client created in v0.16 with a literal percent sequence in its name is decoded as well, because nothing in the store tells it apart. When a folder already holds another file with the decoded name, the file keeps its encoded name and the report has a warning. A rollback writes names in the form in which v0.16 serves them correctly.
+
+Version 1.1.0 of the tool and earlier copied the names unchanged. On a server migrated with such a version, affected files appear to every client with names such as `My%20File.txt` or `r%C3%A9sum%C3%A9.txt`, and the URLs that clients used before no longer work. To find them, look for file and folder names that contain a `%` followed by two hexadecimal digits. To correct them, rename the file or folder in any WebDAV or JMAP client to the decoded name (`%20` is a space, and other sequences are the UTF-8 bytes of a character). Check each name before renaming it: a file that was created in v1 with a literal percent sequence in its name, such as `report%20draft.txt`, looks exactly the same and must keep its name.
 
 ## Verifying a migration
 
@@ -449,15 +571,24 @@ The run report lists every difference between what v0.16 held and what v1 receiv
 
 Severities are `info`, `warning`, `error` and `verify`. Error rows make a run fail and stop `run --final` from finalizing until they are fixed or accepted with `--allow-errors`. The schema differences behind the settings conversions are listed in [SCHEMA_CHANGES.md](SCHEMA_CHANGES.md).
 
-Two conversions go beyond renaming settings:
+These conversions go beyond renaming settings:
 
 - **Spam filter tags.** v1 imports the stock spam filter rules only into a store that holds no spam rules, so a migrated deployment keeps the tags of the rules release it imported under v0.16. The conversion renames `DISPOSABLE_REPLYTO` to `DISPOSABLE_REPLY_TO`, the tag the server emits, and drops the `LLM_*` tags, which v1 replaces with the `AI_*` tags of its AI classifier. The final run then adds every stock tag of the current rules that the settings lack (the `AI_*`, `DKIM2_*`, `MIME_LIMIT_EXCEEDED`, `URL_REDIRECTOR_INSECURE`, `DISPOSABLE_BCC`, `FREEMAIL_BCC`, `HTML_IMAGE_ONLY` tags and the QR code tags) with its stock score, and reports each one. Tags that already exist keep their scores, and spam rules, DNSBL servers and lookups stay as migrated.
 - **Default roles and sign-in permissions.** The roles listed in the default user, group, tenant administrator and administrator roles of the authentication settings get the permissions that the v1 default role of their kind holds and that a role seeded by v0.16.0 lacks, such as `scimAccess`, which roles seeded before v0.16.20 lack, and the permissions new in v1. Each addition is reported, and permissions a role disables are not added. Tenant administrator roles lose `fetchAnyBlob`, which v1 grants only to system administrators. A role in one of those lists that holds less than 90% of the defaults of its kind is treated as a custom role. Every role and account permission list that allows sign-in also gets the permissions to list and revoke connected OAuth applications. Both apply whatever the answer to the new permissions question. A v1 server migrated by an earlier version of the tool can catch up with the `STALWART_UPDATE_ROLE_PERMISSIONS=true` environment variable of Stalwart v1.0.3, which adds to the default roles the permissions introduced after v1.0.0 but not older ones such as `scimAccess`.
+- **Roles used across tenants.** v1 does not let an object of a tenant use a role from outside that tenant. v0.15 allowed it, and a v0.16 store can hold such a reference when an account, group or role was moved to another tenant. Each tenant that uses such a role gets its own copy, including the roles it inherits from, with the name of the tenant added to the description. The copies have fixed ids, follow changes of the original role in later runs, and are removed when no member of the tenant uses the role any more. After the switch they are ordinary roles of the tenant, independent of the original. A copy leaves out system-level permissions, which the report lists. The copies count towards the role quota of the tenant, which the migration does not enforce: a tenant already over its quota can keep the copies but not create more roles.
+- **Tenants in the open source edition.** The open source edition has no tenants, so nothing would limit their accounts any more. With that edition as the target, a tenant administrator becomes a regular user, since v1 would make the account an administrator of the whole server, and every account, group and resource of a tenant is denied the permissions that the tenant did not allow or that apply to the whole server. The report names each account with a warning. An OAuth client of a tenant accepts accounts of the whole server, which is reported too.
+- **Tenants without a licence.** An Enterprise server without a valid licence does not apply the limits of a tenant: it gives each account of a tenant the rights of a regular user, also when the tenant allowed less. This is how v1 works and not specific to migrated data. When a tenant is limited to fewer rights, install the licence before you let users sign in to v1.
 - **Encryption at rest.** v1 selects the cipher from the account's public key, so an account that chose AES-128, AES-256, AES-256-GCM or ChaCha20-Poly1305 keeps encryption on with its key; accounts that chose AES-256-GCM or ChaCha20-Poly1305 with an S/MIME certificate get authenticated encryption on the key. The server-wide switch moves to the encryption settings, and the v0.16 switch for messages appended over IMAP and JMAP is folded into each account's setting. A key that v1 cannot encrypt with is copied with a warning; the account then stores new messages unencrypted until a supported key is set.
 - **Blob compression.** v0.16 compressed every blob with the email compression setting; v1 configures file blobs separately, so the setting is copied to the file storage settings. Blobs copied into the target use the same compression and are not encrypted, since v0.16 had no blob encryption; a `BlobRecode` task can encrypt them after the migration.
 - **Calendar colors and orders.** v1.2 serves the CalDAV `calendar-color` and `calendar-order` properties from the calendar's color and sort order, which JMAP clients also see, instead of storing them as WebDAV properties. A color or order a CalDAV client set on a v0.16 calendar becomes the owner's calendar color or sort order. When the owner also has a different JMAP color or sort order, the JMAP value is kept and the difference is reported. The same properties set on events, address books or files stay stored, but v1.2 no longer returns them when a client asks for them by name.
 - **Vacation responses.** v1 keeps the vacation response in the managed Sieve script, which also holds mail rules and sender lists. The v0.16 `vacation` script becomes the managed script with the same vacation response, and stays active if it was. When a v0.16 account has another script with document id 0, the slot of the managed script, the vacation script is copied unchanged with a warning: it keeps replying, but no longer shows as a vacation response until it is set again. Rollback turns a managed script that holds only a vacation response back into a v0.16 `vacation` script, and copies one with mail rules or sender lists as a plain script.
+- **Logos, templates and alerts.** The server, tenant and domain logos move to the branding settings of v1.3, and email alerts become the email channel of the alert. Custom HTML templates of calendar alarms, invitations and the RSVP page have no equivalent, since branding styles them, and are dropped with a warning. So is a custom RSVP URL: v1 builds RSVP links from the `publicUrl` of the calendar scheduling settings, or from the default host name when it is not set, so set it when the host name is not reachable from outside.
+- **File names.** Names of files and folders that v0.16 stored in URL encoding are decoded, as described in [File names with percent signs](#file-names-with-percent-signs).
+- **Disabled domains.** v0.16 stored the switch that disables a domain but ignored it. v1 refuses mail and sign-ins for a disabled domain, so `prepare` names the disabled domains and asks whether to migrate them as enabled (recommended) or keep them disabled. The answer also applies to domains disabled before a later run or the final run, and the report has a warning for each disabled domain with the outcome. To decide per domain, enable the domains in use in v0.16 and keep the others disabled.
+- **Duplicate names and UIDs.** v1.3 keeps mailbox names (ignoring case), file names, DAV resource names and iCalendar and vCard UIDs unique within their parent. v0.16 did not enforce this everywhere, and every copy is migrated as it is.
 - **Web interface.** v1 serves only version 2 of the web interface. An application that downloads an official version 1 bundle is pointed to the version 2 bundle, and an application with a custom bundle URL keeps it with a warning, since a custom build of an older web interface is not served.
+
+Two settings cannot be converted and may need a change after the switch. In multi-tenant deployments, DNS servers, ACME providers and OpenID Connect directories owned by a tenant can connect to private addresses only when these are listed in the `tenantTrustedDestinations` system setting of v1. The application URL prefixes `book`, `poll`, `video` and `rsvp` are reserved by v1.3, so an application that uses one of them is reported with a warning and needs another prefix.
 
 ## Rolling back to v0.16
 
@@ -489,7 +620,7 @@ The options decide how much of the original state can be restored and how far th
 
 | Option | Effect |
 |---|---|
-| `--forward-state <DIR>` | Reads the state directory of the forward migration. Settings that v1 did not change since the migration are restored with their exact original v0.16 values, and settings that the migration dropped or could not write are restored from their original form. Without it, every setting is converted back from its v1 form and dropped settings are lost. |
+| `--forward-state <DIR>` | Reads the state directory of the forward migration. Settings that v1 did not change since the migration are restored with their exact original v0.16 values, and settings that the migration dropped or could not write are restored from their original form. v0.16 encrypts messages that are appended over IMAP and JMAP only when a server-wide switch is on, while v1 decides it per account. When that switch was off in v0.16 it stays off, and the report has a warning for each account that turned the encryption of appended messages on in v1. Without it, every setting is converted back from its v1 form and dropped settings are lost. |
 | `--allow-shared-deletes` | Allows changes to services shared with v1, chiefly the blob store: overwriting and deleting entries the rollback would otherwise leave in place, and writing the v0.16 spam models back over the v1 models in a shared blob store. Without it, the rollback writes only into the new store and content-addressed blob keys and skips the rest with a warning. |
 | `--keep-v1-spam-model` | In a shared blob store, leaves the v1 spam models in place instead of writing the v0.16 models back. v0.16 fails to start while it finds the v1 format under its keys, so the two keys (`STALWART_SPAM_CLASSIFIER_MODEL.lz4` and `STALWART_SPAM_TRAIN_DATA.lz4`) must be deleted before v0.16 starts; it then trains a new model. Cannot be combined with `--allow-shared-deletes`. |
 | `--yes` | Confirms in advance that every v1 node is stopped, when no terminal is attached. |
@@ -501,7 +632,11 @@ The options decide how much of the original state can be restored and how far th
 
 The rollback asks the operator to type `yes` to confirm that v1 is stopped, like `run --final`. Before copying anything, it prints what it would delete or overwrite outside the new v0.16 store, and whether `--allow-shared-deletes` permits it. When the new v0.16 store shares its blob store with v1, the spam model keys hold the v1 format, which v0.16 cannot load, so the rollback refuses to start until one of `--allow-shared-deletes` (write the v0.16 models back) or `--keep-v1-spam-model` (keep the v1 models) is given.
 
-Some data is not rolled back. Queued messages, the outbound DMARC and TLS report aggregation, scheduled tasks and telemetry stay with v1, which keeps delivering what is queued in it. A held or pending email submission comes back to v0.16 as sent, because the message itself stays in the v1 queue; let the v1 queue drain before stopping v1 for the rollback. The rollback states this in its output and records it as a warning. Data that exists only in v1 is dropped and reported: v1-only settings and objects, private metadata, per-instance event data such as colours, keywords and alerts, direct calendar notifications, file symlinks, and similar fields with no v0.16 equivalent. Changelogs are copied back where v0.16 can encode them, and DAV clients fetch their data once more after the rollback. Accounts with encryption at rest come back with AES-256, or AES-256-GCM when their S/MIME certificate has authenticated encryption, and lose the header protection setting; external public keys, S/MIME trust anchors and the encryption gateway settings are v1-only. Blobs that v1 compressed with zstd or encrypted are read with the v1 symmetric keys and written back in the v0.16 format; a key kept in a file is found through `--path-map`, and a key whose secret cannot be read (for example an environment variable not set where the tool runs) stops the rollback with an error naming it.
+When the new v0.16 store shares its blob store with v1, the rollback reads every blob once and leaves all that v0.16 can read as they are. It writes again only those that v1 encrypted or compressed with zstd, and the few without a marker that v0.16 would misread, under the same [checks as the final run](#shared-blob-stores); v1 can read them as well. When a blob that migrated data refers to is missing, cannot be read or does not match its key, the rollback leaves the stored object alone, names the blob and fails. With `--allow-errors` it completes without the content and lists each of these blobs in the report.
+
+The rollback reads stores used by Stalwart v1.3. A store last used by an earlier v1 version still holds settings in a form that the tool no longer reads, so the rollback refuses it: roll back with `stalwart-migrate` 1.1.0, or start Stalwart v1.3.1 on the store once and stop it again.
+
+Some data is not rolled back. Queued messages, the outbound DMARC and TLS report aggregation, scheduled tasks and telemetry stay with v1, which keeps delivering what is queued in it. A held or pending email submission comes back to v0.16 as sent, because the message itself stays in the v1 queue; let the v1 queue drain before stopping v1 for the rollback. The rollback states this in its output and records it as a warning. Data that exists only in v1 is dropped and reported: v1-only settings and objects, booking pages, bookings and polls (events they created are kept), branding other than the logos, alert channels other than email, private metadata, per-instance event data such as colours, keywords and alerts, direct calendar notifications, file symlinks, and similar fields with no v0.16 equivalent. Changelogs are copied back where v0.16 can encode them, and DAV clients fetch their data once more after the rollback. Accounts with encryption at rest come back with AES-256, or AES-256-GCM when their S/MIME certificate has authenticated encryption, and lose the header protection setting; external public keys, S/MIME trust anchors and the encryption gateway settings are v1-only. Blobs that v1 compressed with zstd or encrypted are read with the v1 symmetric keys and written back in the v0.16 format; a key kept in a file is found through `--path-map`, and a key whose secret cannot be read (for example an environment variable not set where the tool runs) stops the rollback with an error naming it.
 
 ## Migrating CLI plans
 
@@ -512,7 +647,7 @@ Plans are converted separately from the data migration. The migrated v1 store al
 The converter is not part of the release archives or the Docker image. It requires Python 3.11 or later and no other modules, and it runs from a checkout of this repository at the tag of the release, because it reads the schema snapshots and mapping rules in `mapping/`:
 
 ```sh
-git clone --depth 1 --branch v1.1.0 https://github.com/stalwartlabs/stalwart-migrate.git
+git clone --depth 1 --branch v1.2.0 https://github.com/stalwartlabs/stalwart-migrate.git
 cd stalwart-migrate
 ```
 
@@ -569,7 +704,7 @@ Throughput depends mostly on the target backend and on how many accounts are cop
 | `--batch-ops <N>` | Maximum operations per target transaction (default 1000). |
 | `--batch-bytes <N>` | Maximum bytes per target transaction (default 5242880). |
 | `--fdb-txn-bytes <N>` | Maximum bytes per FoundationDB transaction (default 2097152), which keeps transactions well under the FoundationDB size and time limits. |
-| `--blob-concurrency <N>` | Number of blobs copied in parallel when blobs are copied (default: the number of write slots, at least 16). |
+| `--blob-concurrency <N>` | Number of blobs copied, or read back by a full verification, in parallel, and of accounts whose Sieve scripts the final run checks at once in a shared blob store (default: the number of write slots, at least 16). |
 | `--read-ahead <N>` | Number of batches read ahead of the writes for each account (default 2). |
 | `--max-ops-per-sec <N>` | Global rate limit, which protects a live v0.16 server during incremental runs. |
 | `--retry-attempts <N>`, `--retry-budget <SECONDS>` | Retry limits for each batch (defaults 10 attempts and 300 seconds). |
@@ -590,7 +725,7 @@ stalwart-migrate run \
   --owner 2000:2000
 ```
 
-`--owner` changes the owner of the files and directories the tool creates for the target, which matters when the tool runs as root and the v1 server (such as the official container image, which runs as uid 2000) runs as another user. Running as root without `--owner` produces a warning before any target file is created.
+`--owner` changes the owner of the files and directories the tool creates for the target, which matters when the tool runs as root and the v1 server (such as the official container image, which runs as uid 2000) runs as another user. Running as root without `--owner` produces a warning before any target file is created. `verify` has no `--owner` option and can leave files of its own user in a RocksDB target, so run it as the user of the v1 server, or correct the owner afterwards.
 
 `prepare` needs a terminal, so in containers it is run with one attached (`docker run -it`, `docker compose run`, `kubectl run -it` or `kubectl exec -it`).
 
@@ -659,9 +794,10 @@ Most refusals protect the v0.16 data or the integrity of the copy, and are repor
 | Message | Cause and resolution |
 |---|---|
 | `the target store is not empty; the first run requires an empty target` | The first run found data in the target. Create a new, empty store. |
-| `the v1 target is an existing store that this tool did not create; ...` | The target database holds tables or a store that another installation created. Use a new database; on PostgreSQL, other schemas must not be on the connecting user's search path. |
+| `the v1 target is an existing store that this tool did not create; ...` | The target database holds tables or a store that another installation created. Use a new database; on PostgreSQL, other schemas must not be on the connecting user's search path. When the message ends in `it lacks the v1 column families`, or the target cannot be opened because its `CURRENT` file does not exist, after the first run was killed within moments of its start or ran out of disk space, the new RocksDB directory was only half created: delete it, make sure there is enough free space and repeat the run. |
 | `the v1 --target already holds a v1 store that this --state did not create; ...` | The target was filled by another migration. Use the state directory of that migration or a new store. |
 | `another state directory has used this target since this one last ran; ...` | A different state directory, or a backup or copy of this one, ran against the target after this state last did. Use the state directory that ran last. A state directory restored from a backup or copied cannot continue: start again with a new `--state` directory and a new, empty target. |
+| `the target was written by stalwart-migrate 1.1.0 or earlier, ...` | The target was prepared for a Stalwart v1 version before v1.3. It was left as it is. When v1 already serves users from it, do not migrate again, because a new target would not have what v1 received since; upgrade Stalwart instead. When the migration is not finished, finish it with the version of the tool that started it and then upgrade Stalwart, or start again with a new state directory and a new, empty target. |
 | `the target store is empty but the state database records earlier progress; use a new --state directory` | The target was recreated after earlier runs. Start again with a new state directory. |
 | `the --state directory <dir> overlaps the <store> <path>; keep the state outside every store` | The state directory lies inside or around a data store or file system blob store. Move it elsewhere. |
 | `the target store <path> overlaps the source <store> <path>; the target must be a separate, new location` | The v1 target shares a location with the v0.16 data or blob store. Choose a separate path. |
@@ -672,11 +808,16 @@ Most refusals protect the v0.16 data or the integrity of the copy, and are repor
 | `<dir>/answers.toml not found; run prepare first` | `prepare` has not been run with this state directory. |
 | `prepare is interactive and needs a terminal. ...` | Attach a terminal, or use `prepare --non-interactive` to validate an existing `answers.toml`. |
 | `answers.toml selects the <edition> edition but this binary is the <edition> edition` | The answers were recorded by an earlier version for the other build of the tool. Install the build that matches the Stalwart server, as described in [Installation](#installation). |
-| `the <side> store definition differs from the one recorded in the state database` | `--source` or `--target` changed since the previous run. Use the original files, or a new state directory and target. |
+| `the <side> store definition differs from the one recorded in the state database; ...` | `--source` or `--target` names another store than the previous run. Use the original files, or a new state directory and target. Only the user name and password of a database may change. A state directory written by version 1.1.0 or earlier needs one run with the old ones first. |
+| `blob <key> (<n> bytes) cannot be written: FoundationDB cannot replace it in a single transaction, ...` | See [FoundationDB](#shared-blob-stores). The blob was left as it is. |
+| `<n> blobs of the shared blob store could not be given the marker ...`, `the content of blob <key> does not match its key, ...` | See [Shared blob stores](#shared-blob-stores). List the blobs with `report --severity error`, restore them in the store and repeat the run. |
 | `not finalizing: accounts are in error (use --allow-errors to finalize anyway)` | Some accounts failed. Check `status` and `report --severity error`, fix the cause and repeat, or accept the losses with `--allow-errors`. |
 | `the source lists <n> fewer accounts than the state database (<m> tracked); ...` | The mass-removal guard held the removals. Check the source configuration, or pass `--allow-mass-removal` if the removals are intended. |
 | `the <side> store path <path> is a SQLite URI; use a plain file system path` | SQLite stores must be given as file paths. |
 | `the v0.16 rollback target <path> already exists; rollback writes into a new, empty location only` | The rollback target must be new. |
+| `the rollback --source was last used by a Stalwart v1 version before v1.3, ...` | Roll back with `stalwart-migrate` 1.1.0, or start Stalwart v1.3.1 on the store once, stop it and repeat the rollback. |
+| `this migration was started from a v0.15 store but the source is now a v0.16 store; ...` | The source was upgraded between two runs. Start again with a new state directory and a new, empty target. |
+| `a v0.15 store does not record where its blobs are; ...` | Pass `--v015-export` or `--v015-blob-store`, as described in [Migrating from v0.15](#migrating-from-v015). |
 | `the rollback --source is a v0.16 store; rollback reads the migrated v1 store` | The rollback source must be the v1 store. |
 
 ## Building from source

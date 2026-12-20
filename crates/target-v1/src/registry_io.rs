@@ -14,7 +14,7 @@ use model::{
 use registry::schema::structs::ArchivedItem;
 use registry::{
     schema::prelude::{OBJ_SEQ_ID, OBJ_SINGLETON, Object, ObjectInner, ObjectType, Property},
-    types::{EnumImpl, id::ObjectId},
+    types::{EnumImpl, id::ObjectId, index::IndexBuilder},
 };
 use registry::{schema::structs::SpamTrainingSample, types::ObjectImpl};
 use smtp::reporting::index::ExternalReportIndex;
@@ -360,11 +360,34 @@ impl V1Target {
                         link.clear(&mut batch);
                     }
                 }
-                RegistryWriteResult::NotFound { .. }
-                | RegistryWriteResult::CannotDeleteSingleton => {}
+                RegistryWriteResult::CannotDeleteSingleton => {
+                    self.reset_singleton(object_id(object_type, key.id)).await?;
+                }
+                RegistryWriteResult::NotFound { .. } => {}
                 result => return Err(account(format!("cannot delete {key}: {result}"))),
             }
         }
+        self.commit_counters(batch).await
+    }
+
+    async fn reset_singleton(&self, target: ObjectId) -> model::Result<()> {
+        if target.object() == ObjectType::DataStore {
+            return Ok(());
+        }
+        let Some(object) = self.registry.get(target).await.map_err(trc_error)? else {
+            return Ok(());
+        };
+        let mut index = IndexBuilder::default();
+        object.index(&mut index);
+        let mut batch = BatchBuilder::new();
+        batch
+            .registry_index(
+                target.object().to_id(),
+                target.id().id(),
+                index.keys.iter(),
+                false,
+            )
+            .clear(item_key(target));
         self.commit_counters(batch).await
     }
 

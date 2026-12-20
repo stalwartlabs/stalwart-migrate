@@ -2,25 +2,25 @@ use rustc_hash::FxHashSet;
 use serde_json::{Map, Value};
 
 use crate::{
-    engine::{Flow, SourceObject, Walker},
+    engine::{Flow, Origin, SourceObject, Walker},
     ids::Instance,
     prompts::PromptId,
     rules::EnumRule,
     transform::Transform,
 };
 
-const PERMISSION_ENUM: &str = "Permission";
-const ENABLED: &str = "enabledPermissions";
-const DISABLED: &str = "disabledPermissions";
+pub(crate) const PERMISSION_ENUM: &str = "Permission";
+pub(crate) const ENABLED: &str = "enabledPermissions";
+pub(crate) const DISABLED: &str = "disabledPermissions";
 const CREDENTIAL: &str = "permissions";
 const PERMISSION_PROPERTIES: [&str; 3] = [DISABLED, ENABLED, CREDENTIAL];
 const SIGN_IN: &str = "authenticate";
 const ROLE_OBJECT: &str = "x:Role";
-const AUTHENTICATION_OBJECT: &str = "x:Authentication";
+pub(crate) const AUTHENTICATION_OBJECT: &str = "x:Authentication";
 const PERCENT: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RoleKind {
+pub(crate) enum RoleKind {
     User,
     Group,
     Tenant,
@@ -39,7 +39,7 @@ impl RoleKind {
         1 << self as u8
     }
 
-    const fn list(self) -> &'static str {
+    pub(crate) const fn list(self) -> &'static str {
         match self {
             RoleKind::User => "defaultUserRoleIds",
             RoleKind::Group => "defaultGroupRoleIds",
@@ -57,7 +57,7 @@ impl RoleKind {
         }
     }
 
-    fn holds(self, permission: &str) -> bool {
+    pub(crate) fn holds(self, permission: &str) -> bool {
         Self::kinds_of(permission) & self.bit() != 0
     }
 
@@ -74,6 +74,9 @@ impl RoleKind {
             "fetchAnyBlob" => SUPERUSER,
             "liveDeliveryTest" => SUPERUSER | TENANT,
             "sysSymmetricKeyDestroy" => 0,
+            "calendarBookingManageTemplates" => SUPERUSER | TENANT,
+            "sysVideoProviderGet" => USER | GROUP | SUPERUSER | TENANT,
+            "sysVideoProviderQuery" => USER | GROUP | SUPERUSER | TENANT,
         ) {
             return *kinds;
         }
@@ -94,6 +97,10 @@ impl RoleKind {
     }
 }
 
+pub(crate) fn is_tenant_level(permission: &str) -> bool {
+    RoleKind::kinds_of(permission) & (USER | GROUP | TENANT) != 0
+}
+
 const USER: u8 = RoleKind::User.bit();
 const GROUP: u8 = RoleKind::Group.bit();
 const TENANT: u8 = RoleKind::Tenant.bit();
@@ -111,6 +118,8 @@ const SELF_SERVICE_PREFIXES: &[&str] = &[
     "sysMailRule",
     "sysBlockedSender",
     "sysSafeSender",
+    "sysBooking",
+    "sysPoll",
 ];
 const CREDENTIAL_PREFIXES: &[&str] = &[
     "sysAccountPassword",
@@ -130,6 +139,7 @@ const TENANT_PREFIXES: &[&str] = &[
     "sysExternalReport",
     "sysDnsServer",
     "sysQueuedMessage",
+    "sysVideoProvider",
 ];
 
 #[derive(Debug, Default)]
@@ -216,7 +226,10 @@ pub(super) fn permissions(
             let mut added = Vec::new();
             let is_default_role = &*w.key.object == ROLE_OBJECT
                 && complete_default_role(w, members, disabled, &mut added);
-            if !is_default_role && members.contains_key(SIGN_IN) {
+            if !is_default_role
+                && session.options.origin == Origin::V016
+                && members.contains_key(SIGN_IN)
+            {
                 for permission in &session.rules.sign_in_grants {
                     grant(w, members, disabled, permission, &mut added);
                 }

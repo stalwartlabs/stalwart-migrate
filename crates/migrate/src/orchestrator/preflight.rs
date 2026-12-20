@@ -11,7 +11,8 @@ use source_v1::{registry_object_expires_on_start, registry_object_refreshed_on_s
 use state::{ContentHash, MetaKey, StateStore};
 
 use super::{
-    AfterFinal, RegistryConverter, RunKind, context::Context, error::RunError, retry::Backoff,
+    AfterFinal, DefinitionHash, RegistryConverter, RunDirection, RunKind, SourceVersion,
+    context::Context, definition::other_definition, error::RunError, retry::Backoff,
 };
 
 const REGISTRY_SAMPLE: u32 = 16;
@@ -42,16 +43,19 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
             ));
         }
 
+        if self.options.direction == RunDirection::Migration {
+            self.check_source_version().await?;
+        }
         let identity = &self.options.identity;
         self.check_identity(
             MetaKey::SourceDefHash,
-            identity.source_def_hash.as_deref(),
+            identity.source_def_hash.as_ref(),
             "source",
         )
         .await?;
         self.check_identity(
             MetaKey::TargetDefHash,
-            identity.target_def_hash.as_deref(),
+            identity.target_def_hash.as_ref(),
             "target",
         )
         .await?;
@@ -100,7 +104,7 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
 
     async fn observe_source(&self) -> Result<(), RunError> {
         let window = self.options.final_observation;
-        let server = self.options.direction.source_server();
+        let server = self.options.source_server();
         tracing::info!(
             seconds = window.as_secs(),
             "watching the source change counters to make sure {server} is stopped"
@@ -132,21 +136,42 @@ impl<S: Source, T: Target, St: StateStore, C: RegistryConverter> Context<S, T, S
         }
     }
 
+    async fn check_source_version(&self) -> Result<(), RunError> {
+        let version = self.options.source_version;
+        let recorded = match self.state.meta(MetaKey::SourceVersion).await? {
+            Some(recorded) => Some(recorded),
+            None if self.state.meta(MetaKey::CreatedAt).await?.is_some() => {
+                Some(SourceVersion::V016.as_str().into())
+            }
+            None => None,
+        };
+        if let Some(recorded) = recorded.filter(|recorded| recorded != version.as_str()) {
+            return Err(RunError::preflight(format!(
+                "this migration was started from a {recorded} store but the source is now a {version} store; start again with a new --state directory and a new, empty target",
+                version = version.as_str()
+            )));
+        }
+        Ok(self
+            .state
+            .set_meta(MetaKey::SourceVersion, version.as_str().into())
+            .await?)
+    }
+
     async fn check_identity(
         &self,
         key: MetaKey,
-        value: Option<&str>,
+        definition: Option<&DefinitionHash>,
         what: &str,
     ) -> Result<(), RunError> {
-        let Some(value) = value else {
+        let Some(definition) = definition else {
             return Ok(());
         };
         match self.state.meta(key).await? {
-            Some(recorded) if recorded != value => Err(RunError::preflight(format!(
-                "the {what} store definition differs from the one recorded in the state database"
-            ))),
-            Some(_) => Ok(()),
-            None => Ok(self.state.set_meta(key, value.into()).await?),
+            Some(recorded) if recorded == definition.as_str() => Ok(()),
+            Some(recorded) if !definition.matches(&recorded) => {
+                Err(RunError::preflight(other_definition(what)))
+            }
+            _ => Ok(self.state.set_meta(key, definition.as_str().into()).await?),
         }
     }
 

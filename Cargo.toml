@@ -5,10 +5,11 @@ exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"
-version = "1.1.0"
+version = "1.2.0"
 license = "AGPL-3.0-only OR LicenseRef-SEL"
 
 [workspace.dependencies]
+source-v015 = { path = "crates/source-v015" }
 source-v016 = { path = "crates/source-v016" }
 source-v1 = { path = "crates/source-v1" }
 target-v016 = { path = "crates/target-v016" }

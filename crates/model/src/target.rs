@@ -11,14 +11,15 @@ use roaring::RoaringBitmap;
 
 use crate::{
     batch::RecordBatch,
-    blob::BlobCache,
+    blob::{BlobCache, BlobWrite, Seen, StoredObject},
     category::CategorySet,
     changes::{AccountPointers, ChangeLogRecord, Counters, ShareNotificationRecord},
     claim::ClaimId,
-    error::Result,
+    error::{Error, Result},
     global::{GlobalBatch, GlobalKey},
     ids::{BlobHash, Collection, LogCollection},
     issue::WriteOutcome,
+    mail::SieveRecord,
     registry::{RegistryCounter, RegistryKey, RegistryRecord},
     shared::{SharedDeletion, SharedPlan},
     spam::SpamModelChange,
@@ -201,7 +202,58 @@ pub trait Target: Send + Sync + 'static {
         hashes: &[BlobHash],
     ) -> impl Future<Output = Result<Vec<bool>>> + Send;
 
-    fn put_blob(&self, hash: &BlobHash, data: Bytes) -> impl Future<Output = Result<()>> + Send;
+    fn look_up_blob(&self, _hash: &BlobHash) -> impl Future<Output = Result<StoredObject>> + Send {
+        std::future::ready(Ok(StoredObject::Missing))
+    }
+
+    fn put_blob(
+        &self,
+        hash: &BlobHash,
+        data: Bytes,
+        seen: Seen,
+    ) -> impl Future<Output = Result<BlobWrite>> + Send;
+
+    fn replace_blob(
+        &self,
+        hash: &BlobHash,
+        _data: Bytes,
+    ) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Err(Error::fatal(format!(
+            "this target cannot rewrite the shared blob {hash}"
+        ))))
+    }
+
+    fn commit_blobs(&self, _hashes: &[BlobHash]) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    fn put_damaged_blob(
+        &self,
+        hash: &BlobHash,
+        data: Bytes,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    fn blob_is_linked(&self, _hash: &BlobHash) -> impl Future<Output = Result<bool>> + Send {
+        std::future::ready(Ok(true))
+    }
+
+    fn adopt_scripts(
+        &self,
+        _account_id: u32,
+        _records: &[SieveRecord],
+        _blobs: &BlobCache,
+    ) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    fn restore_script_blobs(
+        &self,
+        _account_id: u32,
+        _records: &[SieveRecord],
+        _blobs: &BlobCache,
+    ) -> impl Future<Output = Result<u64>> + Send {
+        std::future::ready(Ok(0))
+    }
 
     fn registry_blob(&self, _record: &RegistryRecord) -> Option<BlobHash> {
         None

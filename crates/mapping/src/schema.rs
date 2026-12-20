@@ -69,6 +69,7 @@ pub enum Type {
     },
     String {
         secret: bool,
+        max_image_len: Option<usize>,
     },
     Enum(Box<str>),
     Object(Box<str>),
@@ -98,7 +99,7 @@ pub struct TypeDef {
 impl TypeDef {
     pub fn is_secret(&self) -> bool {
         match &self.ty {
-            Type::String { secret } => *secret,
+            Type::String { secret, .. } => *secret,
             Type::Object(schema) => schema.starts_with("x:Secret"),
             _ => false,
         }
@@ -423,6 +424,11 @@ fn parse_type(file: &str, def: &Value) -> Result<TypeDef> {
         },
         "string" => Type::String {
             secret: matches!(str_field(def, "format"), Some("secret" | "secretText")),
+            max_image_len: def
+                .get("maxLength")
+                .filter(|_| str_field(def, "format") == Some("image"))
+                .and_then(Value::as_u64)
+                .and_then(|max| usize::try_from(max).ok()),
         },
         "enum" => Type::Enum(name("enumName")?),
         "object" => Type::Object(name("objectName")?),

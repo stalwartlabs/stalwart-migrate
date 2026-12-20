@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use jmap_proto::request::capability::{Capability, CapabilityIds};
 use types::type_state::DataType;
 
 pub mod get;
@@ -18,3 +19,9 @@ pub(crate) const QUOTA_TYPES: [DataType; 5] = [
     DataType::CalendarEvent,
     DataType::ContactCard,
 ];
+
+pub(crate) fn quota_types(using: CapabilityIds) -> impl Iterator<Item = DataType> {
+    QUOTA_TYPES.into_iter().filter(move |typ| {
+        Capability::for_data_type(*typ).is_some_and(|capability| using.contains(capability))
+    })
+}

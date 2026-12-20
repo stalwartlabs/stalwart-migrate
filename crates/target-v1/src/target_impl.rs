@@ -12,21 +12,25 @@ use common::storage::index::ObjectIndexBuilder;
 use email::message::{messagedata::MessageData, metadata::MetadataRow, thread::ThreadSubject};
 use futures::{StreamExt, TryStreamExt, stream};
 use model::{
-    AccountPointers, BlobCache, BlobHash, CategorySet, ChangeLogRecord, ClaimId, Collection,
-    Counters, Edition, GlobalBatch, GlobalKey, LogCollection, RecordBatch, RegistryCounter,
-    RegistryKey, RegistryRecord, ShareNotificationRecord, SpamModelChange, Target, TargetProbe,
-    WriteMode, WriteOutcome,
+    AccountPointers, BlobCache, BlobHash, BlobWrite, CategorySet, ChangeLogRecord, ClaimId,
+    Collection, Counters, Edition, GlobalBatch, GlobalKey, LogCollection, RecordBatch,
+    RegistryCounter, RegistryKey, RegistryRecord, Seen, ShareNotificationRecord, SieveRecord,
+    SpamModelChange, StoredObject, Target, TargetProbe, WriteMode, WriteOutcome, look_up_blob,
+    store_blob,
 };
 use roaring::RoaringBitmap;
 use store::{
     IterateParams, U32_LEN, ValueKey,
-    write::{BatchBuilder, BlobOp, SearchIndex, ValueClass, key::DeserializeBigEndian},
+    write::{BatchBuilder, BlobLink, BlobOp, SearchIndex, ValueClass, key::DeserializeBigEndian},
 };
 use types::{
-    blob_hash::BlobHash as V1BlobHash, collection::Collection as V1Collection, field::EmailField,
+    blob_hash::{BLOB_HASH_LEN, BlobHash as V1BlobHash},
+    collection::Collection as V1Collection,
+    field::EmailField,
 };
 
 use crate::{
+    blobs::SharedObjects,
     counters::v1_collection,
     error::trc_error,
     target::V1Target,
@@ -144,7 +148,7 @@ impl Target for V1Target {
                     .await?
             }
             RecordBatch::SieveScript(records) => {
-                self.write_sieve_scripts(server, &context, account_id, records, mode, &mut outcome)
+                self.write_sieve_scripts(&context, account_id, records, mode, blobs, &mut outcome)
                     .await?
             }
             RecordBatch::Email(records) => {
@@ -280,26 +284,76 @@ impl Target for V1Target {
             .await
     }
 
-    async fn put_blob(&self, hash: &BlobHash, data: Bytes) -> model::Result<()> {
-        let server = self.server()?;
-        server
-            .blob_store()
-            .put_blob(hash.as_bytes(), &data, &server.core.blob.email)
+    async fn look_up_blob(&self, hash: &BlobHash) -> model::Result<StoredObject> {
+        look_up_blob(&SharedObjects(self.server()?), hash).await
+    }
+
+    async fn put_blob(&self, hash: &BlobHash, data: Bytes, seen: Seen) -> model::Result<BlobWrite> {
+        self.write_blob(hash, &data, seen).await
+    }
+
+    async fn commit_blobs(&self, hashes: &[BlobHash]) -> model::Result<()> {
+        if hashes.is_empty() && self.server.get().is_none() {
+            return Ok(());
+        }
+        self.commit_blobs(hashes).await
+    }
+
+    async fn put_damaged_blob(&self, hash: &BlobHash, data: Bytes) -> model::Result<()> {
+        self.create_blob(hash, &data).await
+    }
+
+    async fn replace_blob(&self, hash: &BlobHash, data: Bytes) -> model::Result<()> {
+        store_blob(&SharedObjects(self.server()?), hash, &data, Seen::Different).await?;
+        failpoint!("blob.replaced");
+        Ok(())
+    }
+
+    async fn blob_is_linked(&self, hash: &BlobHash) -> model::Result<bool> {
+        let hash = V1BlobHash(hash.0);
+        let mut linked = false;
+        self.store
+            .iterate(
+                IterateParams::new(
+                    ValueKey::from(ValueClass::Blob(BlobOp::Commit { hash: hash.clone() })),
+                    ValueKey {
+                        account_id: u32::MAX,
+                        collection: u8::MAX,
+                        document_id: u32::MAX,
+                        class: ValueClass::Blob(BlobOp::Link {
+                            hash,
+                            to: BlobLink::Document,
+                        }),
+                    },
+                )
+                .no_values()
+                .ascending(),
+                |key, _| {
+                    linked |= key.len() > BLOB_HASH_LEN;
+                    Ok(!linked)
+                },
+            )
             .await
             .map_err(trc_error)?;
-        failpoint!("blob.put");
-        let mut batch = BatchBuilder::new();
-        batch.set(
-            BlobOp::Commit {
-                hash: V1BlobHash(hash.0),
-            },
-            Vec::new(),
-        );
-        self.store
-            .write_batch(&mut batch)
-            .await
-            .map(|_| ())
-            .map_err(trc_error)
+        Ok(linked)
+    }
+
+    async fn adopt_scripts(
+        &self,
+        account_id: u32,
+        records: &[SieveRecord],
+        blobs: &BlobCache,
+    ) -> model::Result<()> {
+        self.adopt_scripts(account_id, records, blobs).await
+    }
+
+    async fn restore_script_blobs(
+        &self,
+        account_id: u32,
+        records: &[SieveRecord],
+        blobs: &BlobCache,
+    ) -> model::Result<u64> {
+        self.restore_script_blobs(account_id, records, blobs).await
     }
 
     fn registry_blob(&self, record: &RegistryRecord) -> Option<BlobHash> {

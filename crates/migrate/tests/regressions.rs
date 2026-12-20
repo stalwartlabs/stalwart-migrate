@@ -18,26 +18,29 @@ use std::{
 
 use bytes::Bytes;
 use fake::{
-    FakeConverter, FakeReader, FakeSource, FakeSpamBlob, FakeTarget, Fault, FaultOp, SpamBlobs,
-    SwapFault, UNLINKED_OBJECT, address_book, calendar, contact, directory, email, event, file,
-    identity, internal_report, mailbox, queued_message, sieve,
+    FakeConverter, FakeReader, FakeSource, FakeSpamBlob, FakeTarget, Fault, FaultOp,
+    SpamApplyFault, SpamBlobs, SpamReadFault, SwapFault, UNLINKED_OBJECT, address_book, calendar,
+    contact, directory, email, event, file, identity, internal_report, mailbox, queued_message,
+    sieve,
 };
 use mapping::ids::JmapId;
 use migrate::{
     commands::{EXIT_INTERRUPTED, run::summary_exit_code},
     orchestrator::{
-        AfterFinal, BlobMode, ConversionError, Converted, ConvertedRecord, ErrorPolicy,
-        Orchestrator, RecordSide, RegistryConverter, RegistryDeletes, RemovalPolicy, RetryPolicy,
-        RunDirection, RunError, RunKind, RunOptions, RunSummary, Tuning,
+        AfterFinal, BlobMode, ConversionError, Converted, ConvertedRecord, DefinitionHash,
+        ErrorPolicy, Orchestrator, RecordSide, RegistryConverter, RegistryDeletes, RemovalPolicy,
+        RetryPolicy, RunDirection, RunError, RunKind, RunOptions, RunSummary, SpamModelKeys,
+        Tuning,
     },
     shutdown::Shutdown,
 };
 use model::{
     AccountPointers, BlobHash, Category, CategorySet, ChangeLogRecord, Collection, Counters,
-    Edition, Error, GlobalBatch, GlobalKey, Issue, IssueKind, LogCollection, Pointer, RecordBatch,
-    RegistryCounter, RegistryKey, RegistryRecord, ReportKind, Result, Severity,
-    ShareNotificationRecord, SpamClassifierModel, SpamModelChange, SpamModelKind, SpamModelRecord,
-    Subject, Target, TargetProbe, WriteMode, WriteOutcome,
+    Edition, Error, Ftrl, FtrlWeight, GlobalBatch, GlobalKey, Issue, IssueKind, LogCollection,
+    Pointer, RecordBatch, RegistryCounter, RegistryKey, RegistryRecord, ReportKind, Result,
+    SampleReservoir, Severity, ShareNotificationRecord, SpamClassifierModel, SpamModelChange,
+    SpamModelKind, SpamModelRecord, SpamOptimizer, SpamTrainerModel, Subject, Target, TargetProbe,
+    WriteMode, WriteOutcome,
 };
 use roaring::RoaringBitmap;
 use state::{MetaKey, ReportFilter, RunStatus, SqliteState, StateStore};
@@ -291,8 +294,22 @@ impl Target for PartialTarget {
     async fn stored_blobs_exist(&self, hashes: &[BlobHash]) -> Result<Vec<bool>> {
         self.inner.stored_blobs_exist(hashes).await
     }
-    async fn put_blob(&self, hash: &BlobHash, data: Bytes) -> Result<()> {
-        self.inner.put_blob(hash, data).await
+    async fn look_up_blob(&self, hash: &BlobHash) -> Result<model::StoredObject> {
+        self.inner.look_up_blob(hash).await
+    }
+    async fn put_blob(
+        &self,
+        hash: &BlobHash,
+        data: Bytes,
+        seen: model::Seen,
+    ) -> Result<model::BlobWrite> {
+        self.inner.put_blob(hash, data, seen).await
+    }
+    async fn commit_blobs(&self, hashes: &[BlobHash]) -> Result<()> {
+        self.inner.commit_blobs(hashes).await
+    }
+    async fn put_damaged_blob(&self, hash: &BlobHash, data: Bytes) -> Result<()> {
+        self.inner.put_damaged_blob(hash, data).await
     }
     async fn write_global(&self, batch: &GlobalBatch) -> Result<WriteOutcome> {
         self.inner.write_global(batch).await
@@ -519,11 +536,13 @@ async fn final_run_requires_a_quiet_source() {
         final_run.final_observation = Duration::from_millis(300);
         let writer = source.clone();
         let mutate = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            writer.put(1, email(60, 0, 61, &[]));
+            for id in 60..10_000 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                writer.put(1, email(id, 0, id + 1, &[]));
+            }
         });
         let summary = run_t(&source, &target, dir.path(), final_run).await;
-        mutate.await.expect("writer");
+        mutate.abort();
         let Some(RunError::Preflight(message)) = &summary.error else {
             panic!("{direction:?}: {:?}", summary.error);
         };
@@ -2063,6 +2082,11 @@ async fn unwritten_spam_model_blocks_final_done() {
         world.spam = vec![classifier(2.0)];
     }
     let summary = run_t(&source, &target, dir.path(), final_spam_options()).await;
+    assert!(!summary.succeeded(), "{summary:?}");
+    assert!(!final_done(dir.path()).await);
+    let mut accepted = final_spam_options();
+    accepted.errors = ErrorPolicy::Allow;
+    let summary = run_t(&source, &target, dir.path(), accepted).await;
     assert!(summary.succeeded(), "{summary:?}");
     assert!(final_done(dir.path()).await);
 }
@@ -2252,7 +2276,7 @@ async fn repeated_final_step_keeps_the_spam_model_in_a_shared_store() {
     }
 }
 
-// An undecodable source spam model is never deleted or overwritten, and the run still finishes.
+// An undecodable source spam model is never deleted or overwritten and keeps the final run open, until the loss is accepted and the model deleted.
 #[tokio::test]
 async fn undecodable_source_spam_model_is_left_untouched() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2261,12 +2285,12 @@ async fn undecodable_source_spam_model_is_left_untouched() {
     seed(&source, 0);
     let blobs = shared_spam(&source, &target, FakeSpamBlob::Garbage);
     let summary = run_t(&source, &target, dir.path(), final_spam_options()).await;
-    assert!(summary.succeeded(), "{summary:?}");
+    assert!(!summary.succeeded(), "{summary:?}");
     assert_eq!(
         blobs.lock().expect("lock").get(&SpamModelKind::Classifier),
         Some(&FakeSpamBlob::Garbage)
     );
-    assert!(final_done(dir.path()).await);
+    assert!(!final_done(dir.path()).await);
     let state = SqliteState::open(dir.path()).expect("open");
     let rows = state
         .reports(ReportFilter::default())
@@ -2274,8 +2298,443 @@ async fn undecodable_source_spam_model_is_left_untouched() {
         .expect("report");
     assert!(
         rows.iter()
-            .any(|row| row.message.contains("left untouched")),
+            .any(|row| row.severity == Severity::Error && row.message.contains("left untouched")),
         "{rows:?}"
+    );
+    let mut accepted = final_spam_options();
+    accepted.errors = ErrorPolicy::Allow;
+    let summary = run_t(&source, &target, dir.path(), accepted).await;
+    assert!(summary.succeeded(), "{summary:?}");
+    assert!(blobs.lock().expect("lock").is_empty());
+    assert!(final_done(dir.path()).await);
+}
+
+fn ccfh(bias: f32) -> SpamModelRecord {
+    SpamModelRecord::Classifier(SpamClassifierModel::Ccfh {
+        parameters: vec![bias; 4],
+        indicators: vec![bias; 4],
+        bias,
+        last_trained_at: 1,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SpamCrash {
+    BeforeWrite,
+    AfterWrite,
+    AfterReadBack,
+}
+
+// A final run that stops around the spam model write in a shared store finishes it on the repeat: written again when the store still holds the model it read, kept when it holds the written one, even if the source format reads it as another Ccfh model, and refused when it holds anything else
+#[tokio::test]
+async fn interrupted_shared_spam_model_writes_are_settled() {
+    settle_interrupted_spam_writes(final_spam_options(), ccfh, 3.0).await;
+}
+
+// A rollback into the blob store the v1 source uses settles an interrupted spam model write the same way, for Ccfh models the v1 format reads differently and for Fh models it reads alike
+#[tokio::test]
+async fn interrupted_rollback_spam_model_writes_are_settled() {
+    let mut rollback = final_spam_options();
+    rollback.direction = RunDirection::Rollback;
+    rollback.blob_mode = BlobMode::Copy;
+    rollback.spam_model_keys = SpamModelKeys::SharedWithSource;
+    settle_interrupted_spam_writes(rollback.clone(), ccfh, 3.0).await;
+    settle_interrupted_spam_writes(rollback, classifier, 1.0).await;
+}
+
+async fn settle_interrupted_spam_writes(
+    options: RunOptions,
+    model: fn(f32) -> SpamModelRecord,
+    reread: f32,
+) {
+    for crash in [
+        SpamCrash::BeforeWrite,
+        SpamCrash::AfterWrite,
+        SpamCrash::AfterReadBack,
+    ] {
+        for tampered in [false, true] {
+            let name = format!(
+                "{:?} {crash:?} tampered={tampered} {:?}",
+                options.direction,
+                model(1.0)
+            );
+            let dir = tempfile::tempdir().expect("tempdir");
+            let source = FakeSource::new();
+            let target = FakeTarget::new();
+            seed(&source, 0);
+            let blobs = shared_spam(&source, &target, FakeSpamBlob::Source(model(1.0)));
+            target.world.lock().expect("lock").spam_apply_fault = Some(match crash {
+                SpamCrash::BeforeWrite => SpamApplyFault::BeforeWrite,
+                SpamCrash::AfterWrite | SpamCrash::AfterReadBack => SpamApplyFault::AfterWrite,
+            });
+            let first = Orchestrator::new(
+                source.clone(),
+                target.clone(),
+                FakeReader::new(&target, &source),
+                Arc::new(SqliteState::open(dir.path()).expect("open state")),
+                Arc::new(FakeConverter),
+                options.clone(),
+                Shutdown::default(),
+            )
+            .run()
+            .await;
+            assert!(first.is_err(), "{name}: {first:?}");
+            assert!(!final_done(dir.path()).await, "{name}");
+            let stored = match (crash, tampered) {
+                (_, true) => FakeSpamBlob::Ambiguous {
+                    source: model(5.0),
+                    target: model(6.0),
+                },
+                (SpamCrash::BeforeWrite, false) => FakeSpamBlob::Source(model(1.0)),
+                (SpamCrash::AfterWrite | SpamCrash::AfterReadBack, false) => {
+                    FakeSpamBlob::Ambiguous {
+                        source: model(reread),
+                        target: model(1.0),
+                    }
+                }
+            };
+            blobs
+                .lock()
+                .expect("lock")
+                .insert(SpamModelKind::Classifier, stored.clone());
+            let writes = target.world.lock().expect("lock").spam_final_writes;
+            let again = run_t(&source, &target, dir.path(), options.clone()).await;
+            let now = blobs
+                .lock()
+                .expect("lock")
+                .get(&SpamModelKind::Classifier)
+                .cloned();
+            let rewrites = target.world.lock().expect("lock").spam_final_writes - writes;
+            if tampered {
+                assert!(!again.succeeded(), "{name}: {again:?}");
+                assert_eq!((now, rewrites), (Some(stored), 0), "{name}");
+                assert!(!final_done(dir.path()).await, "{name}");
+                continue;
+            }
+            assert!(again.succeeded(), "{name}: {again:?}");
+            assert!(final_done(dir.path()).await, "{name}");
+            let expected = match crash {
+                SpamCrash::BeforeWrite => (Some(FakeSpamBlob::Target(model(1.0))), 1),
+                SpamCrash::AfterWrite | SpamCrash::AfterReadBack => (Some(stored), 0),
+            };
+            assert_eq!((now, rewrites), expected, "{name}");
+        }
+    }
+}
+
+fn ftrl(z: f32) -> Ftrl {
+    Ftrl {
+        alpha: 1.0,
+        beta: 1.0,
+        l1_ratio: 0.0,
+        l2_ratio: 0.0,
+        zn: vec![FtrlWeight { z, n: 1.0 }],
+        zn_bias: FtrlWeight { z, n: 1.0 },
+    }
+}
+
+fn trainer(optimizer: SpamOptimizer) -> SpamModelRecord {
+    SpamModelRecord::Trainer(Box::new(SpamTrainerModel {
+        optimizer,
+        spam: SampleReservoir::default(),
+        ham: SampleReservoir::default(),
+        last_id: 1,
+    }))
+}
+
+fn fh_model(kind: SpamModelKind, bias: f32) -> SpamModelRecord {
+    match kind {
+        SpamModelKind::Classifier => classifier(bias),
+        SpamModelKind::Trainer => trainer(SpamOptimizer::Fh(ftrl(bias))),
+    }
+}
+
+fn ccfh_model(kind: SpamModelKind, bias: f32) -> SpamModelRecord {
+    match kind {
+        SpamModelKind::Classifier => ccfh(bias),
+        SpamModelKind::Trainer => trainer(SpamOptimizer::Ccfh {
+            weights: ftrl(bias),
+            indicators: ftrl(bias),
+        }),
+    }
+}
+
+// A final run or rollback that stops after the first or the second of the two spam model keys keeps each written key, writes each unwritten key again, refuses when either key holds anything else and settles once the administrator deletes the keys
+#[tokio::test]
+async fn interrupted_two_key_spam_model_writes_are_settled() {
+    let forward = final_spam_options();
+    let mut rollback = final_spam_options();
+    rollback.direction = RunDirection::Rollback;
+    rollback.blob_mode = BlobMode::Copy;
+    rollback.spam_model_keys = SpamModelKeys::SharedWithSource;
+    settle_two_key_spam_writes(&forward, ccfh_model, Some(3.0)).await;
+    settle_two_key_spam_writes(&forward, fh_model, None).await;
+    settle_two_key_spam_writes(&rollback, ccfh_model, Some(3.0)).await;
+    settle_two_key_spam_writes(&rollback, fh_model, Some(1.0)).await;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpamCleanup {
+    BothKeys,
+    TamperedKey,
+}
+
+async fn settle_two_key_spam_writes(
+    options: &RunOptions,
+    model: fn(SpamModelKind, f32) -> SpamModelRecord,
+    reread: Option<f32>,
+) {
+    const KINDS: [SpamModelKind; 2] = [SpamModelKind::Classifier, SpamModelKind::Trainer];
+    let written = |kind| match reread {
+        Some(reread) => FakeSpamBlob::Ambiguous {
+            source: model(kind, reread),
+            target: model(kind, 1.0),
+        },
+        None => FakeSpamBlob::Target(model(kind, 1.0)),
+    };
+    for (crash, written_keys) in [
+        (SpamApplyFault::BetweenKeys, 1),
+        (SpamApplyFault::AfterWrite, 2),
+    ] {
+        for (tampered, cleanup) in [
+            (None, None),
+            (Some(KINDS[0]), Some(SpamCleanup::BothKeys)),
+            (Some(KINDS[0]), Some(SpamCleanup::TamperedKey)),
+            (Some(KINDS[1]), Some(SpamCleanup::BothKeys)),
+            (Some(KINDS[1]), Some(SpamCleanup::TamperedKey)),
+        ] {
+            let name = format!(
+                "{:?} {crash:?} tampered={tampered:?} cleanup={cleanup:?} {:?}",
+                options.direction,
+                model(SpamModelKind::Classifier, 1.0)
+            );
+            let dir = tempfile::tempdir().expect("tempdir");
+            let source = FakeSource::new();
+            let target = FakeTarget::new();
+            seed(&source, 0);
+            let blobs = shared_spam(&source, &target, FakeSpamBlob::Source(model(KINDS[0], 1.0)));
+            blobs
+                .lock()
+                .expect("lock")
+                .insert(KINDS[1], FakeSpamBlob::Source(model(KINDS[1], 1.0)));
+            target.world.lock().expect("lock").spam_apply_fault = Some(crash);
+            let first = Orchestrator::new(
+                source.clone(),
+                target.clone(),
+                FakeReader::new(&target, &source),
+                Arc::new(SqliteState::open(dir.path()).expect("open state")),
+                Arc::new(FakeConverter),
+                options.clone(),
+                Shutdown::default(),
+            )
+            .run()
+            .await;
+            assert!(first.is_err(), "{name}: {first:?}");
+            assert!(!final_done(dir.path()).await, "{name}");
+            let mut stored = BTreeMap::new();
+            for (index, kind) in KINDS.into_iter().enumerate() {
+                let blob = if tampered == Some(kind) {
+                    FakeSpamBlob::Ambiguous {
+                        source: model(kind, 5.0),
+                        target: model(kind, 6.0),
+                    }
+                } else if index < written_keys {
+                    written(kind)
+                } else {
+                    FakeSpamBlob::Source(model(kind, 1.0))
+                };
+                stored.insert(kind, blob);
+            }
+            *blobs.lock().expect("lock") = stored.clone();
+            let mut expected = stored;
+            if let Some(tampered) = tampered {
+                let writes = target.world.lock().expect("lock").spam_final_writes;
+                let refused = run_t(&source, &target, dir.path(), options.clone()).await;
+                let now = blobs.lock().expect("lock").clone();
+                let rewrites = target.world.lock().expect("lock").spam_final_writes - writes;
+                assert!(!refused.succeeded(), "{name}: {refused:?}");
+                assert_eq!((&now, rewrites), (&expected, 0), "{name}");
+                assert!(!final_done(dir.path()).await, "{name}");
+                match cleanup {
+                    Some(SpamCleanup::BothKeys) => expected.clear(),
+                    _ => {
+                        expected.remove(&tampered);
+                    }
+                }
+                *blobs.lock().expect("lock") = expected.clone();
+            }
+            let writes = target.world.lock().expect("lock").spam_final_writes;
+            let settled = run_t(&source, &target, dir.path(), options.clone()).await;
+            let now = blobs.lock().expect("lock").clone();
+            let rewrites = target.world.lock().expect("lock").spam_final_writes - writes;
+            assert!(settled.succeeded(), "{name}: {settled:?}");
+            assert!(final_done(dir.path()).await, "{name}");
+            let unwritten = KINDS[written_keys..]
+                .iter()
+                .any(|kind| expected.contains_key(kind));
+            if unwritten {
+                expected.insert(KINDS[1], FakeSpamBlob::Target(model(KINDS[1], 1.0)));
+            }
+            let removed = expected.len() < KINDS.len();
+            assert_eq!(
+                (now, rewrites),
+                (expected, u32::from(unwritten || removed)),
+                "{name}"
+            );
+            if removed {
+                let state = SqliteState::open(dir.path()).expect("open");
+                let rows = state
+                    .reports(ReportFilter::default())
+                    .await
+                    .expect("report");
+                assert!(
+                    rows.iter().any(|row| row.severity == Severity::Info
+                        && row.message.contains("the server trains a new model")),
+                    "{name}: {rows:?}"
+                );
+            }
+        }
+    }
+}
+
+// A model counts as missing or undecodable only when all reads agree, and as present only when two reads agree; any other mix leaves it untouched and fails the run
+#[tokio::test]
+async fn unclear_spam_model_reads_are_confirmed() {
+    use SpamReadFault::{Altered, Clean, NotFound, Undecodable};
+    let forward = final_spam_options();
+    let mut rollback = final_spam_options();
+    rollback.direction = RunDirection::Rollback;
+    rollback.blob_mode = BlobMode::Copy;
+    rollback.spam_model_keys = SpamModelKeys::SharedWithSource;
+    let source_model = || {
+        [(
+            SpamModelKind::Classifier,
+            FakeSpamBlob::Source(classifier(1.0)),
+        )]
+        .into_iter()
+        .collect::<BTreeMap<_, _>>()
+    };
+    let target_model = || {
+        [(
+            SpamModelKind::Classifier,
+            FakeSpamBlob::Target(classifier(1.0)),
+        )]
+        .into_iter()
+        .collect::<BTreeMap<_, _>>()
+    };
+    for options in [forward, rollback] {
+        for (faults, outcome) in [
+            (vec![NotFound], Some(target_model())),
+            (vec![Undecodable], Some(target_model())),
+            (vec![Clean, NotFound, Undecodable], Some(target_model())),
+            (vec![NotFound; 3], None),
+            (vec![Undecodable; 3], None),
+            (vec![Undecodable, NotFound, NotFound, NotFound], None),
+            (vec![NotFound, NotFound, NotFound, Undecodable], None),
+            (vec![NotFound, Undecodable, NotFound, NotFound], None),
+            (vec![Altered], None),
+            (vec![Clean, Altered], None),
+            (vec![Undecodable; 4], None),
+            (vec![NotFound; 4], Some(BTreeMap::new())),
+        ] {
+            let name = format!("{:?} {faults:?}", options.direction);
+            let dir = tempfile::tempdir().expect("tempdir");
+            let source = FakeSource::new();
+            let target = FakeTarget::new();
+            seed(&source, 0);
+            let blobs = shared_spam(&source, &target, FakeSpamBlob::Source(classifier(1.0)));
+            source.world.lock().expect("lock").spam_read_faults = faults.clone().into();
+            let summary = run_t(&source, &target, dir.path(), options.clone()).await;
+            let stored = blobs.lock().expect("lock").clone();
+            let rows = SqliteState::open(dir.path())
+                .expect("open")
+                .reports(ReportFilter::default())
+                .await
+                .expect("reports");
+            let deleted = |key: &str| {
+                rows.iter().any(|row| {
+                    row.severity == Severity::Info
+                        && row.message.contains(&format!(
+                            "spam model key {key} was deleted from the shared blob store"
+                        ))
+                })
+            };
+            let Some(expected) = outcome else {
+                assert!(!summary.succeeded(), "{name}: {summary:?}");
+                assert!(!final_done(dir.path()).await, "{name}");
+                assert_eq!(stored, source_model(), "{name}");
+                assert!(!deleted("spamClassifier"), "{name}: {rows:?}");
+                continue;
+            };
+            assert!(summary.succeeded(), "{name}: {summary:?}");
+            assert!(final_done(dir.path()).await, "{name}");
+            assert_eq!(
+                deleted("spamClassifier"),
+                expected.is_empty(),
+                "{name}: {rows:?}"
+            );
+            assert!(deleted("spamTrainer"), "{name}: {rows:?}");
+            assert_eq!(stored, expected, "{name}");
+        }
+    }
+}
+
+// One bad answer among the reads of a spam key that holds a model, in the source read or in the read-back, is absorbed; one among the reads of a missing key fails the run without touching that key, and two answers that contradict each other leave the model untouched
+#[tokio::test]
+async fn single_bad_spam_answers_are_absorbed() {
+    let target_model = || {
+        [(
+            SpamModelKind::Classifier,
+            FakeSpamBlob::Target(classifier(1.0)),
+        )]
+        .into_iter()
+        .collect::<BTreeMap<_, _>>()
+    };
+    for reader in [false, true] {
+        for position in 0..4 {
+            for fault in [
+                SpamReadFault::Garbled(SpamModelKind::Trainer),
+                SpamReadFault::Garbled(SpamModelKind::Classifier),
+                SpamReadFault::NotFound,
+            ] {
+                let name = format!("reader={reader} position={position} {fault:?}");
+                let dir = tempfile::tempdir().expect("tempdir");
+                let source = FakeSource::new();
+                let target = FakeTarget::new();
+                seed(&source, 0);
+                let blobs = shared_spam(&source, &target, FakeSpamBlob::Source(classifier(1.0)));
+                let mut faults = vec![SpamReadFault::Clean; position];
+                faults.push(fault);
+                if reader {
+                    target.world.lock().expect("lock").spam_read_faults = faults.into();
+                } else {
+                    source.world.lock().expect("lock").spam_read_faults = faults.into();
+                }
+                let summary = run_t(&source, &target, dir.path(), final_spam_options()).await;
+                let trainer_unclear =
+                    !reader && fault == SpamReadFault::Garbled(SpamModelKind::Trainer);
+                assert_eq!(summary.succeeded(), !trainer_unclear, "{name}: {summary:?}");
+                assert_eq!(final_done(dir.path()).await, !trainer_unclear, "{name}");
+                assert_eq!(*blobs.lock().expect("lock"), target_model(), "{name}");
+            }
+        }
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = FakeSource::new();
+    let target = FakeTarget::new();
+    seed(&source, 0);
+    let blobs = shared_spam(&source, &target, FakeSpamBlob::Source(classifier(1.0)));
+    source.world.lock().expect("lock").spam_read_faults = vec![
+        SpamReadFault::Garbled(SpamModelKind::Classifier),
+        SpamReadFault::Altered,
+    ]
+    .into();
+    let summary = run_t(&source, &target, dir.path(), final_spam_options()).await;
+    assert!(!summary.succeeded(), "{summary:?}");
+    assert!(!final_done(dir.path()).await);
+    assert_eq!(
+        blobs.lock().expect("lock").get(&SpamModelKind::Classifier),
+        Some(&FakeSpamBlob::Source(classifier(1.0)))
     );
 }
 
@@ -3079,7 +3538,7 @@ async fn forced_run_removes_the_final_done_mark() {
     source.put(1, calendar(0, "Work"));
     let mut final_run = options(8);
     final_run.kind = RunKind::Final;
-    final_run.identity.source_def_hash = Some("source".into());
+    final_run.identity.source_def_hash = Some(DefinitionHash::of("source".into()));
     assert!(
         run_t(&source, &target, dir.path(), final_run.clone())
             .await
@@ -3096,7 +3555,7 @@ async fn forced_run_removes_the_final_done_mark() {
     let mut forced = options(8);
     forced.after_final = AfterFinal::Force;
     let mut misdirected = forced.clone();
-    misdirected.identity.source_def_hash = Some("another source".into());
+    misdirected.identity.source_def_hash = Some(DefinitionHash::of("another source".into()));
     let refused = run_t(&source, &target, dir.path(), misdirected).await;
     assert_eq!(refused.status, RunStatus::Failed, "{:?}", refused.error);
     assert!(final_done().await.is_some());

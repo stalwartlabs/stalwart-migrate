@@ -1,0 +1,50 @@
+{
+  "aborted": false,
+  "changes": [],
+  "deferred": [],
+  "dropped": [],
+  "objects": [
+    {
+      "key": "x:Alert/b",
+      "source": "x:Alert/b",
+      "value": {
+        "channel": {
+          "@type": "Email",
+          "body": "size",
+          "fromAddress": "alerts@example.org",
+          "fromName": null,
+          "subject": "Queue",
+          "to": {
+            "ops@example.org": true
+          }
+        },
+        "condition": {
+          "else": "message_queue_size > 100",
+          "match": {}
+        },
+        "enable": true,
+        "eventAlert": {
+          "@type": "Disabled"
+        }
+      }
+    },
+    {
+      "key": "x:Alert/c",
+      "source": "x:Alert/c",
+      "value": {
+        "channel": {
+          "@type": "Disabled"
+        },
+        "condition": {
+          "else": "message_queue_size > 100",
+          "match": {}
+        },
+        "enable": true,
+        "eventAlert": {
+          "@type": "Disabled"
+        }
+      }
+    }
+  ],
+  "questions": []
+}

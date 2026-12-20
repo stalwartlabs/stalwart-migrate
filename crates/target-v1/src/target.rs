@@ -41,7 +41,7 @@ pub struct TargetConfig {
 pub struct V1Target {
     pub(crate) registry: RegistryStore,
     pub(crate) store: Store,
-    server: OnceLock<Server>,
+    pub(crate) server: OnceLock<Server>,
     max_batch_bytes: Option<u64>,
     owned: OwnedPaths,
     path_rewrite: Option<PathRewrite>,

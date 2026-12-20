@@ -5,7 +5,6 @@
  */
 
 use std::{
-    fmt::Write as _,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -14,17 +13,25 @@ use std::{
 use std::os::unix::fs::MetadataExt;
 
 use model::{ClaimId, SharedDeletes, TargetClaim, TargetProbe};
-use source_v1::{StoreSchema, V1Source};
-use source_v016::{SourceConfig, V016Source};
-use state::{ContentHash, MetaKey, SqliteState, StateStore};
+use source_v1::{ConfigState, StoreSchema, V1Source};
+use source_v015::V015Source;
+use source_v016::{SourceConfig, V015_SCHEMA_VERSION, V016Source};
+use state::{MetaKey, SqliteState, StateStore};
 use target_v1::{TargetConfig, V1Target};
 use target_v016::V016Target;
 
-use super::{CommandError, run::AdapterConfig};
-use crate::{orchestrator::StoreIdentity, paths::PathMap};
+use super::{
+    CommandError,
+    legacy::{LegacySource, OpenedSource},
+    run::AdapterConfig,
+};
+use crate::{
+    orchestrator::{DefinitionHash, StoreIdentity, other_definition},
+    paths::PathMap,
+};
 
 pub(super) struct Adapters {
-    pub(super) source: Arc<V016Source>,
+    pub(super) source: OpenedSource,
     pub(super) target: Arc<V1Target>,
     pub(super) reader: Arc<V1Source>,
 }
@@ -53,14 +60,33 @@ fn rewrite(path_map: &PathMap) -> Option<impl Fn(&str) -> String + Send + Sync +
 pub(super) async fn open_source(
     path: &Path,
     path_map: &PathMap,
-) -> Result<V016Source, CommandError> {
+    legacy: &LegacySource,
+) -> Result<OpenedSource, CommandError> {
     let mut config = SourceConfig::from_file(path)
-        .map_err(|err| failed("cannot read the v0.16 configuration", err))?;
+        .map_err(|err| failed("cannot read the source configuration", err))?;
     config.path_rewrite =
         rewrite(path_map).map(|rewrite| Box::new(rewrite) as source_v016::PathRewrite);
-    V016Source::open(config)
+    let schema = V016Source::probe_schema(&config)
         .await
-        .map_err(|err| failed("cannot open the v0.16 store", err))
+        .map_err(|err| failed("cannot read the source store", err))?;
+    if schema != source_v016::StoreSchema::V016(V015_SCHEMA_VERSION) {
+        legacy.refuse_for_v016()?;
+        return V016Source::open(config)
+            .await
+            .map(|source| OpenedSource::V016(Arc::new(source)))
+            .map_err(|err| failed("cannot open the v0.16 store", err));
+    }
+    let config = legacy
+        .config(config)
+        .map_err(|err| CommandError::Usage(err.to_string().into_boxed_str()))?;
+    let source = V015Source::open(config)
+        .await
+        .map_err(|err| failed("cannot open the v0.15 store", err))?;
+    source
+        .check_blobs()
+        .await
+        .map_err(|err| failed("cannot read the v0.15 blobs", err))?;
+    Ok(OpenedSource::V015(Arc::new(source)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -175,6 +201,47 @@ fn local_store_path(
         ));
     }
     Ok(Some(LocalStore::Sqlite(resolved(Path::new(path.as_ref())))))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TargetBlobs {
+    SameStore,
+    OtherStore,
+    Mixed,
+    Nested,
+}
+
+pub(super) fn target_blobs(source: &V016Source, target_path_map: &PathMap) -> TargetBlobs {
+    let mut same = !source.blobs_in_file_system();
+    let mut other = false;
+    for (configured, opened) in source.file_system_blob_mappings() {
+        let target = target_path_map.apply(configured);
+        match compare_directories(
+            &resolved(Path::new(opened)),
+            &resolved(Path::new(target.as_ref())),
+        ) {
+            TargetBlobs::SameStore => same = true,
+            TargetBlobs::Nested => return TargetBlobs::Nested,
+            TargetBlobs::OtherStore | TargetBlobs::Mixed => other = true,
+        }
+    }
+    match (same, other) {
+        (true, true) => TargetBlobs::Mixed,
+        (false, true) => TargetBlobs::OtherStore,
+        (_, false) => TargetBlobs::SameStore,
+    }
+}
+
+fn compare_directories(source: &Path, target: &Path) -> TargetBlobs {
+    let same_directory =
+        || file_identity(source).is_some_and(|identity| file_identity(target) == Some(identity));
+    if source == target || same_directory() {
+        TargetBlobs::SameStore
+    } else if overlaps(source, target) {
+        TargetBlobs::Nested
+    } else {
+        TargetBlobs::OtherStore
+    }
 }
 
 const MAX_SYMLINKS: u32 = 40;
@@ -303,16 +370,19 @@ pub(super) fn refuse_state_overlap(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum BlobOwner {
-    V016,
+#[derive(Debug, Clone, Copy)]
+pub(super) enum BlobOwner<'x> {
+    Source(&'x LegacySource),
     V1,
 }
 
-impl BlobOwner {
-    const fn names(self) -> [&'static str; 2] {
+impl BlobOwner<'_> {
+    fn names(self) -> [&'static str; 2] {
         match self {
-            BlobOwner::V016 => ["v0.16 file system blob store", "v1 file system blob store"],
+            BlobOwner::Source(legacy) if legacy.is_given() => {
+                ["v0.15 file system blob store", "v1 file system blob store"]
+            }
+            BlobOwner::Source(_) => ["v0.16 file system blob store", "v1 file system blob store"],
             BlobOwner::V1 => ["v1 file system blob store", "v0.16 file system blob store"],
         }
     }
@@ -320,16 +390,22 @@ impl BlobOwner {
 
 pub(super) async fn refuse_state_in_blob_stores(
     state: &Path,
-    owner: BlobOwner,
+    owner: BlobOwner<'_>,
     config: &Path,
     path_map: &PathMap,
     other_map: Option<&PathMap>,
 ) -> Result<(), CommandError> {
     let paths = match owner {
-        BlobOwner::V016 => match SourceConfig::from_file(config) {
+        BlobOwner::Source(legacy) => match SourceConfig::from_file(config) {
             Ok(mut source) => {
                 source.path_rewrite =
                     rewrite(path_map).map(|rewrite| Box::new(rewrite) as source_v016::PathRewrite);
+                if legacy.is_given() {
+                    source = legacy
+                        .config(source)
+                        .map_err(|err| CommandError::Usage(err.to_string().into_boxed_str()))?
+                        .source;
+                }
                 V016Source::configured_file_system_blob_paths(&source)
                     .await
                     .ok()
@@ -419,7 +495,7 @@ pub(super) enum TargetUse<'x> {
     Verify,
     Migrate {
         state: &'x SqliteState,
-        definition: Option<&'x str>,
+        definition: Option<&'x DefinitionHash>,
     },
 }
 
@@ -444,18 +520,13 @@ pub(super) async fn new_claim(state: &SqliteState) -> Result<TargetClaim, Comman
 async fn claim_target(
     config: &AdapterConfig,
     state: &SqliteState,
-    definition: Option<&str>,
+    definition: Option<&DefinitionHash>,
 ) -> Result<TargetClaim, CommandError> {
     match state.meta(MetaKey::TargetDefHash).await? {
-        Some(recorded) if Some(recorded.as_str()) == definition || definition.is_none() => {
+        Some(recorded) if definition.is_none_or(|definition| definition.matches(&recorded)) => {
             return recorded_claim(state).await;
         }
-        Some(_) => {
-            return Err(CommandError::Usage(
-                "the target store definition differs from the one recorded in the state database"
-                    .into(),
-            ));
-        }
+        Some(_) => return Err(CommandError::Usage(other_definition("target").into())),
         None => {}
     }
     let rewrite =
@@ -477,7 +548,7 @@ async fn claim_target(
     let claim = new_claim(state).await?;
     if let Some(definition) = definition {
         state
-            .set_meta(MetaKey::TargetDefHash, definition.into())
+            .set_meta(MetaKey::TargetDefHash, definition.as_str().into())
             .await?;
     }
     Ok(claim)
@@ -486,6 +557,7 @@ async fn claim_target(
 pub(super) async fn open(
     config: &AdapterConfig,
     usage: TargetUse<'_>,
+    check_source: impl FnOnce(&V016Source) -> Result<(), CommandError>,
 ) -> Result<Adapters, CommandError> {
     let target_path = local_store_path(&config.target, &config.target_path_map, Side::Target)?;
     if let (Some(target), Some(source)) = (
@@ -499,12 +571,13 @@ pub(super) async fn open(
         &store_definition(&config.target)?,
     ) {
         return Err(CommandError::Usage(
-            "the v1 target store is the database of the v0.16 source; the target must be a separate, new store".into(),
+            "the v1 target store is the database of the source; the target must be a separate, new store".into(),
         ));
     }
-    let source = open_source(&config.source, &config.path_map).await?;
+    let source = open_source(&config.source, &config.path_map, &config.legacy).await?;
+    check_source(source.reader())?;
     if let Some(target) = &target_path {
-        for blobs in source.file_system_blob_paths() {
+        for blobs in source.reader().file_system_blob_paths() {
             refuse_overlap(
                 &LocalStore::Directory(resolved(Path::new(blobs))),
                 target,
@@ -537,7 +610,7 @@ pub(super) async fn open(
         rewrite(&config.target_path_map).map(|rewrite| Box::new(rewrite) as source_v1::PathRewrite),
     );
     Ok(Adapters {
-        source: Arc::new(source),
+        source,
         target: Arc::new(target),
         reader: Arc::new(reader),
     })
@@ -804,9 +877,14 @@ async fn probe_schema(config: &Path, path_map: &PathMap) -> Result<StoreSchema, 
         .map_err(|err| err.to_string())
 }
 
+const OUTDATED_ROLLBACK_SOURCE: &str = "the rollback --source was last used by a Stalwart v1 version before v1.3, whose logos and templates this build does not read; roll back with stalwart-migrate 1.1.0, or start Stalwart v1.3.1 on the store once, stop it and run rollback again";
+
 async fn refuse_unless_v1(config: &Path, path_map: &PathMap) -> Result<(), CommandError> {
     let refusal = match probe_schema(config, path_map).await {
         Ok(StoreSchema::V1(version)) if source_v1::is_v1_schema(version) => return Ok(()),
+        Ok(StoreSchema::V016(V015_SCHEMA_VERSION)) => {
+            "the rollback --source is a v0.15 store; rollback reads a migrated v1 store, and there is no rollback to v0.15".into()
+        }
         Ok(StoreSchema::V016(_)) => {
             "the rollback --source is a v0.16 store; rollback reads the migrated v1 store".into()
         }
@@ -832,6 +910,9 @@ async fn refuse_v016_target(
         return Ok(());
     }
     match probe_schema(config, path_map).await {
+        Ok(StoreSchema::V016(V015_SCHEMA_VERSION)) => Err(CommandError::Usage(
+            "the v1 --target is a v0.15 store; the target must be a separate, new store".into(),
+        )),
         Ok(StoreSchema::V016(_)) => Err(CommandError::Usage(
             "the v1 --target is a v0.16 store; the target must be a separate, new store".into(),
         )),
@@ -861,9 +942,23 @@ pub(super) async fn open_rollback_source(
         .map_err(|err| failed("cannot read the v1 configuration", err))?;
     config.path_rewrite =
         rewrite(path_map).map(|rewrite| Box::new(rewrite) as source_v1::PathRewrite);
-    V1Source::open(config)
+    let source = V1Source::open(config)
         .await
-        .map_err(|err| failed("cannot open the v1 store", err))
+        .map_err(|err| failed("cannot open the v1 store", err))?;
+    match source
+        .config_state()
+        .await
+        .map_err(|err| failed("cannot check the v1 store", err))?
+    {
+        ConfigState::Current => Ok(source),
+        ConfigState::Outdated => Err(CommandError::Usage(OUTDATED_ROLLBACK_SOURCE.into())),
+        ConfigState::Newer(version) => Err(CommandError::Usage(
+            format!(
+                "the rollback --source holds configuration version {version}, which this build does not read; it was used by a newer Stalwart version"
+            )
+            .into_boxed_str(),
+        )),
+    }
 }
 
 pub(super) async fn open_rollback(
@@ -891,24 +986,10 @@ pub(super) async fn open_rollback(
     })
 }
 
-fn definition_hash(path: &Path) -> Result<String, CommandError> {
-    let contents = std::fs::read(path)
-        .map_err(|err| failed(&format!("cannot read {}", path.display()), err))?;
-    let value: serde_json::Value = serde_json::from_slice(&contents)
-        .map_err(|err| failed(&format!("cannot parse {}", path.display()), err))?;
-    let canonical = serde_json::to_vec(&value)
-        .map_err(|err| failed(&format!("cannot serialize {}", path.display()), err))?;
-    let mut hex = String::with_capacity(32);
-    for byte in ContentHash::of(&canonical).as_bytes() {
-        let _ = write!(hex, "{byte:02x}");
-    }
-    Ok(hex)
-}
-
 pub(super) fn store_identity(config: &AdapterConfig) -> Result<StoreIdentity, CommandError> {
     Ok(StoreIdentity {
-        source_def_hash: Some(definition_hash(&config.source)?),
-        target_def_hash: Some(definition_hash(&config.target)?),
+        source_def_hash: Some(DefinitionHash::of(store_definition(&config.source)?)),
+        target_def_hash: Some(DefinitionHash::of(store_definition(&config.target)?)),
         source_store: local_store_path(&config.source, &config.path_map, Side::Source)?
             .map(|store| store.encode()),
     })
@@ -1167,5 +1248,17 @@ mod tests {
         std::os::unix::fs::symlink(&tree, &alias).expect("symlink");
         assert!(shares_files(&tree, &alias.join("inner").join("new")));
         assert!(shares_files(&alias.join("inner"), &tree));
+
+        assert_eq!(compare_directories(&tree, &alias), TargetBlobs::SameStore);
+        for (source, target) in [
+            (&tree, alias.join("inner")),
+            (&alias.join("inner"), tree.clone()),
+        ] {
+            assert_eq!(compare_directories(source, &target), TargetBlobs::Nested);
+        }
+        assert_eq!(
+            compare_directories(&tree, &dir.path().join("new")),
+            TargetBlobs::OtherStore
+        );
     }
 }

@@ -10,6 +10,7 @@ mod category;
 mod changes;
 mod claim;
 mod error;
+mod file_name;
 mod global;
 mod groupware;
 mod ids;
@@ -23,7 +24,10 @@ mod spam;
 mod target;
 
 pub use batch::{Record, RecordBatch, RecordPage};
-pub use blob::BlobCache;
+pub use blob::{
+    BlobCache, BlobMarkers, BlobObjects, BlobWrite, Seen, StoredBlob, StoredObject, create_blob,
+    damaged_blob_message, look_up_blob, store_blob,
+};
 pub use category::{Category, CategorySet};
 pub use changes::{
     AccountPointers, AccountRef, ChangeBounds, ChangeLogRecord, ChangeSet, Changes, Counters,
@@ -32,6 +36,7 @@ pub use changes::{
 };
 pub use claim::{ClaimId, TargetClaim};
 pub use error::{Error, Result};
+pub use file_name::{decoded_file_name, encoded_file_name};
 pub use global::{
     GlobalBatch, GlobalCategory, GlobalKey, GlobalPage, TEXT_TIMESTAMPS, TaggedCursor, TaskRecord,
     TelemetryKind, TelemetryRecord,
@@ -43,7 +48,9 @@ pub use groupware::{
     EventNotificationRecord, EventPreferencesRecord, FileNodeRecord, FileRecord, TimeZoneRecord,
 };
 pub use ids::{BlobHash, Collection, LogCollection, MailboxUid};
-pub use issue::{Explanation, Issue, IssueKind, Rejection, Severity, Subject, WriteOutcome};
+pub use issue::{
+    DAMAGED_BLOB, Explanation, Issue, IssueKind, Rejection, Severity, Subject, WriteOutcome,
+};
 pub use mail::{
     AclRecord, Delivered, DeliveryStatusRecord, EmailAddressRecord, EmailPushRecord, EmailRecord,
     EnvelopeRecord, IdentityRecord, MailboxRecord, PushKeysRecord, PushRecord, SieveRecord,
@@ -58,7 +65,7 @@ pub use registry::{RegistryCounter, RegistryEntries, RegistryId, RegistryKey, Re
 pub use shared::{SharedDeletes, SharedDeletion, SharedOverwrite, SharedPlan, SharedService};
 pub use source::Source;
 pub use spam::{
-    Ftrl, FtrlWeight, SampleReservoir, SpamClassifierModel, SpamModelChange, SpamModelKind,
-    SpamModelRecord, SpamOptimizer, SpamTrainerModel, TrainingSample,
+    Ftrl, FtrlWeight, SampleReservoir, SpamClassifierModel, SpamModelChange, SpamModelDigest,
+    SpamModelKind, SpamModelRecord, SpamOptimizer, SpamTrainerModel, TrainingSample,
 };
 pub use target::{Edition, Target, TargetProbe, WriteMode};

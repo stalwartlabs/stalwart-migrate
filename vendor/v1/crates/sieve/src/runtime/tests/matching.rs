@@ -6,12 +6,13 @@
 
 use super::glob::CompiledGlob;
 use crate::{
-    Context, Sieve,
+    Context, RegexDialect, Sieve,
     bytecode::{
         ops::{Match, match_kind},
         rec::{Range, tag},
     },
     compiler::grammar::{Comparator, MatchType, RelationalMatch},
+    regex::CompiledRegex,
     runtime::{RuntimeError, Variable, eval::ValueRef},
 };
 use smallvec::SmallVec;
@@ -81,8 +82,6 @@ impl Match {
 
 const DYNAMIC_REGEX_CACHE: usize = 32;
 
-use std::borrow::Cow;
-
 impl<'x> Context<'x> {
     pub(crate) fn eval_keys(
         &self,
@@ -150,21 +149,24 @@ impl<'x> Context<'x> {
         capture_positions: u64,
         captured_values: &mut Vec<(usize, String)>,
     ) -> Result<bool, RuntimeError> {
-        if let Pattern::Glob(index) = key.pattern {
+        let mut meter = self.scan_meter(1);
+        let result = if let Pattern::Glob(index) = key.pattern {
             let glob = script.glob(index)?;
-            Ok(if capture_positions == 0 {
-                glob.matches(value)
+            if capture_positions == 0 {
+                glob.matches(value, &mut meter)
             } else {
-                glob.capture(value, capture_positions, captured_values)
-            })
+                glob.capture(value, capture_positions, captured_values, &mut meter)
+            }
         } else {
             let compiled = CompiledGlob::compile(key.value.to_string().as_ref(), to_lower);
-            Ok(if capture_positions == 0 {
-                compiled.matches(value)
+            if capture_positions == 0 {
+                compiled.matches(value, &mut meter)
             } else {
-                compiled.capture(value, capture_positions, captured_values)
-            })
-        }
+                compiled.capture(value, capture_positions, captured_values, &mut meter)
+            }
+        };
+        self.settle_scan(meter)?;
+        Ok(result)
     }
 
     pub(crate) fn regex_matches(
@@ -177,41 +179,57 @@ impl<'x> Context<'x> {
     ) -> Result<bool, RuntimeError> {
         if let Pattern::Regex(slot) = key.pattern {
             let pattern = key.value.to_string();
-            let regex = script.regex(slot, pattern.as_ref());
-            debug_assert!(regex.is_some(), "Failed to compile regex: {pattern:?}");
-            Ok(regex
-                .is_some_and(|regex| eval_regex(regex, value, capture_positions, captured_values)))
+            let (compiled, built) = script.regex(slot, pattern.as_ref());
+            self.eval_metered(compiled, built, value, capture_positions, captured_values)
         } else {
-            Ok(self.dynamic_regex_matches(
-                key.value.clone().into_string(),
+            let pattern = key.value.clone().into_string();
+            let mut cache = self.dynamic_regexes.borrow_mut();
+            if let Some(compiled) = cache.get(pattern.as_ref()) {
+                return self.eval_metered(
+                    compiled.as_ref(),
+                    false,
+                    value,
+                    capture_positions,
+                    captured_values,
+                );
+            }
+            let compiled = CompiledRegex::build(&pattern, RegexDialect::Extended).ok();
+            let matched = self.eval_metered(
+                compiled.as_ref(),
+                true,
                 value,
                 capture_positions,
                 captured_values,
-            ))
+            );
+            if cache.len() < DYNAMIC_REGEX_CACHE {
+                cache.insert(self.intern_cow(pattern), compiled);
+            }
+            matched
         }
     }
 
-    fn dynamic_regex_matches(
+    fn eval_metered(
         &self,
-        pattern: Cow<'x, str>,
+        compiled: Option<&CompiledRegex>,
+        built: bool,
         value: &str,
         capture_positions: u64,
         captured_values: &mut Vec<(usize, String)>,
-    ) -> bool {
-        let mut cache = self.dynamic_regexes.borrow_mut();
-        if let Some(regex) = cache.get(pattern.as_ref()) {
-            return regex
-                .as_ref()
-                .is_some_and(|regex| eval_regex(regex, value, capture_positions, captured_values));
+    ) -> Result<bool, RuntimeError> {
+        let Some(compiled) = compiled else {
+            return Ok(false);
+        };
+        let mut meter = self.scan_meter(compiled.cost.match_weight());
+        if built {
+            meter.charge_compile(compiled.cost.compile);
         }
-        let regex = crate::regex::compile(&pattern);
-        let matched = regex
-            .as_ref()
-            .is_some_and(|regex| eval_regex(regex, value, capture_positions, captured_values));
-        if cache.len() < DYNAMIC_REGEX_CACHE {
-            cache.insert(self.intern_cow(pattern), regex);
+        let allowed = self.runtime.regex_dialect == RegexDialect::Extended
+            || !compiled.cost.is_backtracking();
+        if allowed {
+            meter.charge(value.len());
         }
-        matched
+        self.settle_scan(meter)?;
+        Ok(allowed && eval_regex(&compiled.regex, value, capture_positions, captured_values))
     }
 }
 

@@ -3,13 +3,6 @@
   "changes": [
     {
       "change": "dropped",
-      "key": "x:DnsServer/b",
-      "level": "warning",
-      "path": "email",
-      "reason": "no equivalent in the target version"
-    },
-    {
-      "change": "dropped",
       "key": "x:DnsServer/c",
       "level": "warning",
       "path": "secret",

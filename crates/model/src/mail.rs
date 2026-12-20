@@ -56,6 +56,15 @@ pub struct SieveRecord {
     pub vacation: Option<VacationRecord>,
 }
 
+impl SieveRecord {
+    pub fn script<'x>(&self, blob: &'x [u8]) -> &'x [u8] {
+        usize::try_from(self.size)
+            .ok()
+            .and_then(|size| blob.get(..size))
+            .unwrap_or(blob)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EmailAddressRecord {
     pub name: Option<String>,

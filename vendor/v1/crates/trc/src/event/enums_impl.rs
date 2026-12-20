@@ -447,6 +447,17 @@ impl EventType {
             b"resource.download-external" => EventType::Resource(ResourceEvent::DownloadExternal),
             b"resource.application-updated" => EventType::Resource(ResourceEvent::ApplicationUpdated),
             b"resource.application-unpacked" => EventType::Resource(ResourceEvent::ApplicationUnpacked),
+            b"scheduling.booking-created" => EventType::Scheduling(SchedulingEvent::BookingCreated),
+            b"scheduling.booking-confirmed" => EventType::Scheduling(SchedulingEvent::BookingConfirmed),
+            b"scheduling.booking-changed" => EventType::Scheduling(SchedulingEvent::BookingChanged),
+            b"scheduling.booking-expired" => EventType::Scheduling(SchedulingEvent::BookingExpired),
+            b"scheduling.poll-created" => EventType::Scheduling(SchedulingEvent::PollCreated),
+            b"scheduling.poll-finalized" => EventType::Scheduling(SchedulingEvent::PollFinalized),
+            b"scheduling.poll-changed" => EventType::Scheduling(SchedulingEvent::PollChanged),
+            b"scheduling.poll-response" => EventType::Scheduling(SchedulingEvent::PollResponse),
+            b"scheduling.message-failed" => EventType::Scheduling(SchedulingEvent::MessageFailed),
+            b"scheduling.request-refused" => EventType::Scheduling(SchedulingEvent::RequestRefused),
+            b"scheduling.video-provider-error" => EventType::Scheduling(SchedulingEvent::VideoProviderError),
             b"scim.request" => EventType::Scim(ScimEvent::Request),
             b"scim.forbidden" => EventType::Scim(ScimEvent::Forbidden),
             b"scim.conflict" => EventType::Scim(ScimEvent::Conflict),
@@ -661,6 +672,7 @@ impl EventType {
             b"task-manager.manager-started" => EventType::TaskManager(TaskManagerEvent::ManagerStarted),
             b"telemetry.alert-event" => EventType::Telemetry(TelemetryEvent::AlertEvent),
             b"telemetry.alert-message" => EventType::Telemetry(TelemetryEvent::AlertMessage),
+            b"telemetry.alert-error" => EventType::Telemetry(TelemetryEvent::AlertError),
             b"telemetry.log-error" => EventType::Telemetry(TelemetryEvent::LogError),
             b"telemetry.webhook-error" => EventType::Telemetry(TelemetryEvent::WebhookError),
             b"telemetry.otel-exporter-error" => EventType::Telemetry(TelemetryEvent::OtelExporterError),
@@ -1131,6 +1143,17 @@ impl EventType {
             b"resource.download-external" => EventType::Resource(ResourceEvent::DownloadExternal),
             b"resource.application-updated" => EventType::Resource(ResourceEvent::ApplicationUpdated),
             b"resource.application-unpacked" => EventType::Resource(ResourceEvent::ApplicationUnpacked),
+            b"scheduling.booking-created" => EventType::Scheduling(SchedulingEvent::BookingCreated),
+            b"scheduling.booking-confirmed" => EventType::Scheduling(SchedulingEvent::BookingConfirmed),
+            b"scheduling.booking-changed" => EventType::Scheduling(SchedulingEvent::BookingChanged),
+            b"scheduling.booking-expired" => EventType::Scheduling(SchedulingEvent::BookingExpired),
+            b"scheduling.poll-created" => EventType::Scheduling(SchedulingEvent::PollCreated),
+            b"scheduling.poll-finalized" => EventType::Scheduling(SchedulingEvent::PollFinalized),
+            b"scheduling.poll-changed" => EventType::Scheduling(SchedulingEvent::PollChanged),
+            b"scheduling.poll-response" => EventType::Scheduling(SchedulingEvent::PollResponse),
+            b"scheduling.message-failed" => EventType::Scheduling(SchedulingEvent::MessageFailed),
+            b"scheduling.request-refused" => EventType::Scheduling(SchedulingEvent::RequestRefused),
+            b"scheduling.video-provider-error" => EventType::Scheduling(SchedulingEvent::VideoProviderError),
             b"search-index.manager-started" => EventType::SearchIndex(SearchIndexEvent::ManagerStarted),
             b"search-index.partitions-acquired" => EventType::SearchIndex(SearchIndexEvent::PartitionsAcquired),
             b"search-index.partition-locked" => EventType::SearchIndex(SearchIndexEvent::PartitionLocked),
@@ -1932,6 +1955,21 @@ impl EventType {
             EventType::Resource(ResourceEvent::ApplicationUnpacked) => {
                 "resource.application-unpacked"
             }
+            EventType::Scheduling(SchedulingEvent::BookingCreated) => "scheduling.booking-created",
+            EventType::Scheduling(SchedulingEvent::BookingConfirmed) => {
+                "scheduling.booking-confirmed"
+            }
+            EventType::Scheduling(SchedulingEvent::BookingChanged) => "scheduling.booking-changed",
+            EventType::Scheduling(SchedulingEvent::BookingExpired) => "scheduling.booking-expired",
+            EventType::Scheduling(SchedulingEvent::PollCreated) => "scheduling.poll-created",
+            EventType::Scheduling(SchedulingEvent::PollFinalized) => "scheduling.poll-finalized",
+            EventType::Scheduling(SchedulingEvent::PollChanged) => "scheduling.poll-changed",
+            EventType::Scheduling(SchedulingEvent::PollResponse) => "scheduling.poll-response",
+            EventType::Scheduling(SchedulingEvent::MessageFailed) => "scheduling.message-failed",
+            EventType::Scheduling(SchedulingEvent::RequestRefused) => "scheduling.request-refused",
+            EventType::Scheduling(SchedulingEvent::VideoProviderError) => {
+                "scheduling.video-provider-error"
+            }
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -2209,6 +2247,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent) => "telemetry.alert-event",
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage) => "telemetry.alert-message",
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => "telemetry.alert-error",
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => "telemetry.log-error",
             EventType::Telemetry(TelemetryEvent::WebhookError) => "telemetry.webhook-error",
@@ -2712,6 +2752,17 @@ impl EventType {
             EventType::Resource(ResourceEvent::DownloadExternal) => 371,
             EventType::Resource(ResourceEvent::ApplicationUpdated) => 584,
             EventType::Resource(ResourceEvent::ApplicationUnpacked) => 585,
+            EventType::Scheduling(SchedulingEvent::BookingCreated) => 682,
+            EventType::Scheduling(SchedulingEvent::BookingConfirmed) => 683,
+            EventType::Scheduling(SchedulingEvent::BookingChanged) => 684,
+            EventType::Scheduling(SchedulingEvent::BookingExpired) => 685,
+            EventType::Scheduling(SchedulingEvent::PollCreated) => 691,
+            EventType::Scheduling(SchedulingEvent::PollFinalized) => 686,
+            EventType::Scheduling(SchedulingEvent::PollChanged) => 687,
+            EventType::Scheduling(SchedulingEvent::PollResponse) => 688,
+            EventType::Scheduling(SchedulingEvent::MessageFailed) => 689,
+            EventType::Scheduling(SchedulingEvent::RequestRefused) => 690,
+            EventType::Scheduling(SchedulingEvent::VideoProviderError) => 692,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -2961,6 +3012,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent) => 531,
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage) => 349,
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => 681,
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => 518,
             EventType::Telemetry(TelemetryEvent::WebhookError) => 522,
@@ -3492,6 +3545,17 @@ impl EventType {
             371 => Some(EventType::Resource(ResourceEvent::DownloadExternal)),
             584 => Some(EventType::Resource(ResourceEvent::ApplicationUpdated)),
             585 => Some(EventType::Resource(ResourceEvent::ApplicationUnpacked)),
+            682 => Some(EventType::Scheduling(SchedulingEvent::BookingCreated)),
+            683 => Some(EventType::Scheduling(SchedulingEvent::BookingConfirmed)),
+            684 => Some(EventType::Scheduling(SchedulingEvent::BookingChanged)),
+            685 => Some(EventType::Scheduling(SchedulingEvent::BookingExpired)),
+            691 => Some(EventType::Scheduling(SchedulingEvent::PollCreated)),
+            686 => Some(EventType::Scheduling(SchedulingEvent::PollFinalized)),
+            687 => Some(EventType::Scheduling(SchedulingEvent::PollChanged)),
+            688 => Some(EventType::Scheduling(SchedulingEvent::PollResponse)),
+            689 => Some(EventType::Scheduling(SchedulingEvent::MessageFailed)),
+            690 => Some(EventType::Scheduling(SchedulingEvent::RequestRefused)),
+            692 => Some(EventType::Scheduling(SchedulingEvent::VideoProviderError)),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -3741,6 +3805,8 @@ impl EventType {
             531 => Some(EventType::Telemetry(TelemetryEvent::AlertEvent)),
             #[cfg(feature = "enterprise")]
             349 => Some(EventType::Telemetry(TelemetryEvent::AlertMessage)),
+            #[cfg(feature = "enterprise")]
+            681 => Some(EventType::Telemetry(TelemetryEvent::AlertError)),
             // SPDX-SnippetEnd
             518 => Some(EventType::Telemetry(TelemetryEvent::LogError)),
             522 => Some(EventType::Telemetry(TelemetryEvent::WebhookError)),
@@ -4193,6 +4259,8 @@ impl EventType {
             EventType::Network(NetworkEvent::ProxyError) => Level::Warn,
             EventType::Queue(QueueEvent::BackPressure) => Level::Warn,
             EventType::Registry(RegistryEvent::BuildWarning) => Level::Warn,
+            EventType::Scheduling(SchedulingEvent::MessageFailed) => Level::Warn,
+            EventType::Scheduling(SchedulingEvent::VideoProviderError) => Level::Warn,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -4226,6 +4294,8 @@ impl EventType {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertEvent) => Level::Warn,
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => Level::Warn,
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => Level::Warn,
             EventType::Telemetry(TelemetryEvent::WebhookError) => Level::Warn,
@@ -4812,6 +4882,17 @@ impl EventType {
             EventType::Resource(ResourceEvent::ApplicationUnpacked) => {
                 "Application resource unpacked"
             }
+            EventType::Scheduling(SchedulingEvent::BookingCreated) => "Booking created",
+            EventType::Scheduling(SchedulingEvent::BookingConfirmed) => "Booking confirmed",
+            EventType::Scheduling(SchedulingEvent::BookingChanged) => "Booking changed",
+            EventType::Scheduling(SchedulingEvent::BookingExpired) => "Booking released",
+            EventType::Scheduling(SchedulingEvent::PollCreated) => "Poll created",
+            EventType::Scheduling(SchedulingEvent::PollFinalized) => "Poll finalized",
+            EventType::Scheduling(SchedulingEvent::PollChanged) => "Poll status changed",
+            EventType::Scheduling(SchedulingEvent::PollResponse) => "Poll response saved",
+            EventType::Scheduling(SchedulingEvent::MessageFailed) => "Scheduling email failed",
+            EventType::Scheduling(SchedulingEvent::RequestRefused) => "Public page request refused",
+            EventType::Scheduling(SchedulingEvent::VideoProviderError) => "Video provider error",
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -5091,6 +5172,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent) => "Alert event triggered",
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage) => "Alert message sent",
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => "Alert notification failed",
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => "Log collector error",
             EventType::Telemetry(TelemetryEvent::WebhookError) => "Webhook collector error",
@@ -7279,6 +7362,17 @@ impl EventType {
             EventType::Resource(ResourceEvent::DownloadExternal),
             EventType::Resource(ResourceEvent::ApplicationUpdated),
             EventType::Resource(ResourceEvent::ApplicationUnpacked),
+            EventType::Scheduling(SchedulingEvent::BookingCreated),
+            EventType::Scheduling(SchedulingEvent::BookingConfirmed),
+            EventType::Scheduling(SchedulingEvent::BookingChanged),
+            EventType::Scheduling(SchedulingEvent::BookingExpired),
+            EventType::Scheduling(SchedulingEvent::PollCreated),
+            EventType::Scheduling(SchedulingEvent::PollFinalized),
+            EventType::Scheduling(SchedulingEvent::PollChanged),
+            EventType::Scheduling(SchedulingEvent::PollResponse),
+            EventType::Scheduling(SchedulingEvent::MessageFailed),
+            EventType::Scheduling(SchedulingEvent::RequestRefused),
+            EventType::Scheduling(SchedulingEvent::VideoProviderError),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -7528,6 +7622,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent),
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage),
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError),
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError),
             EventType::Telemetry(TelemetryEvent::WebhookError),

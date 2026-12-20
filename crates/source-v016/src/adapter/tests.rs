@@ -519,6 +519,72 @@ async fn sieve_ids(source: &V016Source) -> Vec<(u32, bool)> {
         .collect()
 }
 
+// Scanning in pages returns the moved vacation script once, first, wherever v0.16 stored it
+#[tokio::test]
+async fn moved_vacation_script_is_scanned_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    seed(dir.path()).await;
+    write_vacation(dir.path(), 3).await;
+    delete_script(dir.path(), 0, None).await;
+    let store = Store::build(rocks(dir.path())).await.expect("writer");
+    commit(&store, |batch| {
+        batch.with_collection(V016Collection::SieveScript);
+        for document_id in [1, 2, 4] {
+            batch.with_document(document_id).set(
+                Field::ARCHIVE,
+                archive(SieveScript {
+                    name: format!("script {document_id}"),
+                    blob_hash: Default::default(),
+                    size: 10,
+                    vacation_response: None,
+                }),
+            );
+        }
+    })
+    .await;
+    drop(store);
+    let source = source(dir.path()).await;
+    for limit in [1, 2, 3, 10] {
+        let mut after = None;
+        let mut found = Vec::new();
+        loop {
+            let page = source
+                .scan(ACCOUNT, Collection::SieveScript, after, limit)
+                .await
+                .expect("scan");
+            let RecordBatch::SieveScript(scripts) = page.batch else {
+                panic!("sieve batch");
+            };
+            assert!(
+                scripts
+                    .iter()
+                    .all(|script| after.is_none_or(|after| script.document_id > after))
+            );
+            found.extend(scripts.iter().map(|script| script.document_id));
+            let Some(last) = page.last_scanned else {
+                break;
+            };
+            after = Some(last);
+        }
+        assert_eq!(found, [0, 1, 2, 4], "limit {limit}");
+    }
+    let RecordBatch::SieveScript(resumed) = source
+        .scan(ACCOUNT, Collection::SieveScript, Some(0), 10)
+        .await
+        .expect("scan")
+        .batch
+    else {
+        panic!("sieve batch");
+    };
+    assert_eq!(
+        resumed
+            .iter()
+            .map(|script| script.document_id)
+            .collect::<Vec<_>>(),
+        [1, 2, 4]
+    );
+}
+
 // The v0.16 vacation script is exposed at the managed script slot when it is free
 #[tokio::test]
 async fn vacation_script_moves_to_the_managed_slot() {

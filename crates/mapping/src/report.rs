@@ -117,7 +117,23 @@ pub enum Change {
 
 pub const COUNTER_READ: &str = "counter_read";
 pub const WEBUI_CUSTOM_BUNDLE: &str = "webui_custom_bundle";
-const WARNING_TRANSFORMS: &[&str] = &[COUNTER_READ, WEBUI_CUSTOM_BUNDLE];
+pub const DISABLED_DOMAIN: &str = "disabled_domain";
+pub const RESERVED_URL_PREFIX: &str = "reserved_url_prefix";
+pub const ROLE_COPY: &str = "role_copy";
+pub const ROLE_COPY_WITHHELD: &str = "role_copy_withheld";
+pub const TENANT_ADMIN: &str = "tenant_admin";
+pub const TENANT_LIMIT: &str = "tenant_limit";
+pub const TENANT_CLIENT: &str = "tenant_client";
+const WARNING_TRANSFORMS: &[&str] = &[
+    ROLE_COPY_WITHHELD,
+    TENANT_ADMIN,
+    TENANT_LIMIT,
+    TENANT_CLIENT,
+    COUNTER_READ,
+    WEBUI_CUSTOM_BUNDLE,
+    DISABLED_DOMAIN,
+    RESERVED_URL_PREFIX,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -222,7 +238,7 @@ impl fmt::Display for Entry {
                 }
                 write!(
                     f,
-                    ", while this object is in {tenant}; v1 requires both in the same tenant, so give them the same tenant in v0.16 (or remove it from both) and run prepare again"
+                    ", while this object is in {tenant}; v1 requires both in the same tenant, so give them the same tenant in the old server (or remove it from both) and run prepare again"
                 )
             }
             Change::Moved { to } => write!(f, ": moved to {to}"),

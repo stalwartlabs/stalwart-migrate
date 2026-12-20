@@ -45,7 +45,7 @@ use store::{
     write::{AnyKey, BatchBuilder, key::SystemKind},
 };
 use types::id::Id;
-use utils::{DomainPart, is_valid_domain};
+use utils::{DomainPart, is_valid_domain, outbound::OutboundPolicy};
 
 pub(crate) async fn bootstrap_get(
     mut get: RegistryGetResponse<'_>,
@@ -392,7 +392,9 @@ pub(crate) async fn bootstrap_set(
                 description: "Pebble".to_string(),
                 ..Default::default()
             };
-            if let Err(err) = acme_create_account(&mut acme_provider, None).await {
+            if let Err(err) =
+                acme_create_account(&mut acme_provider, None, OutboundPolicy::Trusted.into()).await
+            {
                 trc::error!(trc::ResourceEvent::Error.into_err().reason(err));
             } else {
                 match write_object(&registry, &acme_provider.into()).await {
@@ -410,17 +412,29 @@ pub(crate) async fn bootstrap_set(
         }
 
         // Create domain
-        let publish_records = Map::new(vec![
-            DnsRecordType::Dkim,
-            DnsRecordType::Spf,
-            DnsRecordType::Dmarc,
-            DnsRecordType::Srv,
-            DnsRecordType::MtaSts,
-            DnsRecordType::TlsRpt,
-            DnsRecordType::AutoConfig,
-            DnsRecordType::AutoConfigLegacy,
-            DnsRecordType::AutoDiscover,
-        ]);
+        let publish_records = Map::new(if bootstrap.publish_mx {
+            vec![
+                DnsRecordType::Dkim,
+                DnsRecordType::Mx,
+                DnsRecordType::Spf,
+                DnsRecordType::Dmarc,
+                DnsRecordType::Srv,
+                DnsRecordType::MtaSts,
+                DnsRecordType::TlsRpt,
+                DnsRecordType::AutoConfig,
+                DnsRecordType::AutoConfigLegacy,
+                DnsRecordType::AutoDiscover,
+            ]
+        } else {
+            vec![
+                DnsRecordType::Dkim,
+                DnsRecordType::Srv,
+                DnsRecordType::TlsRpt,
+                DnsRecordType::AutoConfig,
+                DnsRecordType::AutoConfigLegacy,
+                DnsRecordType::AutoDiscover,
+            ]
+        });
         let domain = Domain {
             name: domain_name.clone(),
             enable: true,
@@ -752,5 +766,6 @@ fn build_default_bootstrap(server: &Server) -> Bootstrap {
         request_tls_certificate: true,
         generate_dkim_keys: true,
         dns_server: DnsServerBootstrap::Manual,
+        publish_mx: false,
     }
 }

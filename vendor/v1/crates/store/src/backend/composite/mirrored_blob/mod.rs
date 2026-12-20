@@ -173,12 +173,25 @@ impl MirroredBlob {
         }
     }
 
-    pub async fn put_blob(&self, key: &[u8], data: Vec<u8>) -> trc::Result<()> {
-        self.write(key, data, SideWrite::Put).await
+    pub fn put_blob(&self, key: &[u8], data: Vec<u8>) -> impl Future<Output = trc::Result<()>> {
+        self.write(key, data, SideWrite::Put)
     }
 
-    pub async fn replace_blob(&self, key: &[u8], data: Vec<u8>) -> trc::Result<()> {
-        self.write(key, data, SideWrite::Replace).await
+    pub fn replace_blob(&self, key: &[u8], data: Vec<u8>) -> impl Future<Output = trc::Result<()>> {
+        self.write(key, data, SideWrite::Replace)
+    }
+
+    pub(crate) async fn sync(&self) -> trc::Result<()> {
+        for side in &self.sides {
+            side.sync().await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn replaces_at_once(&self, key: &[u8], len: usize) -> bool {
+        self.sides
+            .iter()
+            .all(|side| side.replaces_at_once(key, len))
     }
 
     async fn write(&self, key: &[u8], data: Vec<u8>, mode: SideWrite) -> trc::Result<()> {

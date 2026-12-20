@@ -19,7 +19,7 @@ use model::{
     RegistryKey, RegistryRecord, Severity, ShareNotificationRecord, SieveRecord, Source,
     SubmissionRecord, Target, TimeZoneRecord, VacationRecord, VanishedRecord, WriteMode,
 };
-use registry::schema::structs::{DataStore, RocksDbStore};
+use registry::schema::structs::{CalendarScheduling, DataStore, RocksDbStore};
 use serde_json::json;
 use store::blake3;
 use target_v1::{TargetConfig, V1Target};
@@ -392,7 +392,7 @@ async fn source_reads_what_the_target_wrote() {
         (hash(FILE), FILE),
     ] {
         target
-            .put_blob(&blob, Bytes::from_static(data))
+            .put_blob(&blob, Bytes::from_static(data), model::Seen::Unknown)
             .await
             .expect("blob");
     }
@@ -829,7 +829,7 @@ async fn quota_usage_matches_the_finalize_recalculation() {
         (hash(FILE), FILE),
     ] {
         target
-            .put_blob(&blob, Bytes::from_static(data))
+            .put_blob(&blob, Bytes::from_static(data), model::Seen::Unknown)
             .await
             .expect("blob");
     }
@@ -1320,6 +1320,20 @@ async fn account_counters_match_point_reads() {
             }
         ]
     );
+}
+
+// The link key Stalwart generates at its first start is cleared back to the stored default, other settings and objects are kept.
+#[test]
+fn generated_link_key_is_cleared() {
+    let default = serde_json::to_value(CalendarScheduling::default()).expect("json");
+    let mut booted = default.clone();
+    booted["publicLinkKey"] = json!({"@type": "Text", "secret": "generated"});
+    assert_ne!(booted, default);
+    super::clear_registry_generated_on_start("x:CalendarScheduling", &mut booted);
+    assert_eq!(booted, default);
+    let mut other = json!({"publicLinkKey": "kept"});
+    super::clear_registry_generated_on_start("x:Domain", &mut other);
+    assert_eq!(other, json!({"publicLinkKey": "kept"}));
 }
 
 // Certificates expire on notValidAfter unless file-backed, whose metadata Stalwart refreshes from the file when it starts.

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use common::manager::migrate::CONFIG_VERSION;
 use store::{
     Store, Subspace,
     write::{AnyKey, key::SystemKind},
@@ -18,6 +19,27 @@ pub enum StoreSchema {
     Missing,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigState {
+    Current,
+    Outdated,
+    Newer(u32),
+}
+
+pub async fn config_state(store: &Store) -> trc::Result<ConfigState> {
+    store
+        .get_value::<u32>(AnyKey {
+            subspace: Subspace::System,
+            key: vec![SystemKind::ConfigVersion as u8],
+        })
+        .await
+        .map(|version| match version {
+            Some(CONFIG_VERSION) => ConfigState::Current,
+            Some(version) if version > CONFIG_VERSION => ConfigState::Newer(version),
+            _ => ConfigState::Outdated,
+        })
+}
+
 async fn schema_version(store: &Store, subspace: Subspace) -> Result<Option<u32>, OpenError> {
     store
         .get_value::<u32>(AnyKey {
@@ -29,6 +51,12 @@ async fn schema_version(store: &Store, subspace: Subspace) -> Result<Option<u32>
 }
 
 impl V1Source {
+    pub async fn config_state(&self) -> Result<ConfigState, OpenError> {
+        config_state(&self.data)
+            .await
+            .map_err(|err| OpenError(format!("cannot read the configuration version: {err}")))
+    }
+
     pub async fn probe_schema(config: &SourceConfig) -> Result<StoreSchema, OpenError> {
         let data_store =
             rewrite_data_store(config.data_store.clone(), config.path_rewrite.as_ref());

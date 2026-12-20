@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt, stream};
-use model::BlobHash;
+use model::{BlobHash, StoredBlob};
 use registry::{
     schema::{
         prelude::{Object, ObjectInner, ObjectType},
@@ -220,6 +220,29 @@ pub(super) async fn read(
         .await
         .map(|data| data.map(Bytes::from))
         .map_err(trc_error)
+}
+
+pub(super) async fn read_stored(
+    blob: &BlobStore,
+    keys: &BlobKeyring,
+    hash: &BlobHash,
+) -> model::Result<Option<StoredBlob>> {
+    let key = hash.as_bytes();
+    let Some(stored) = blob.get_raw_blob(key).await.map_err(trc_error)? else {
+        return Ok(None);
+    };
+    let decoded = keys.decode(key, stored);
+    if let Ok(content) = &decoded
+        && hash.matches(content)
+    {
+        return Ok(decoded.ok().map(|data| StoredBlob::Readable(data.into())));
+    }
+    match blob.get_raw_blob(key).await.map_err(trc_error)? {
+        Some(stored) if hash.matches(&stored) => Ok(Some(StoredBlob::Misread(stored.into()))),
+        _ => decoded
+            .map(|data| Some(StoredBlob::Damaged(data.into())))
+            .map_err(trc_error),
+    }
 }
 
 pub(super) async fn exist(blob: &BlobStore, hashes: &[BlobHash]) -> model::Result<Vec<bool>> {

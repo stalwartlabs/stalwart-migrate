@@ -44,14 +44,14 @@ title = "Other settings"
 [prompt.blob_store]
 section = "target"
 scope = "global"
-trigger = "the source keeps its blobs in an external blob store; blobs kept in the data store are always copied"
+trigger = "the source keeps its blobs in a file system blob store and `--target-path-map` moves all of it to another directory; an S3, Azure or unmoved blob store is shared without asking, and blobs kept in the data store are always copied"
 title = "Blob store"
-v016 = "Message bodies, attachments and files are stored in the configured blob store, which may be the data store itself or an external store (S3, Azure, filesystem)."
-v1 = "v1 reads blobs with the same keys, so the external blob store can be shared between both versions and blobs are not copied."
+v016 = "Message bodies, attachments and files are stored in a file system blob store, and --target-path-map gives v1 another directory."
+v1 = "v1 reads blobs with the same keys, so it can share the directory of the source, which needs a run without that mapping. With the mapping, the blobs have to be copied."
 fields = [
-  { name = "mode", label = "External blob store", kind = "choice", default = "reuse", options = [
-    { value = "reuse", label = "Reuse the external blob store (recommended, no copy)" },
-    { value = "copy", label = "Copy every blob into the target" },
+  { name = "mode", label = "External blob store", kind = "choice", default = "copy", options = [
+    { value = "reuse", label = "Reuse the blob store of the source (run without mapping its path)" },
+    { value = "copy", label = "Copy every blob into the mapped directory" },
   ] },
 ]
 
@@ -365,6 +365,33 @@ fields = [
     { value = "noConfidentiality", label = "Protect headers without hiding them, like new v1 settings (recommended)" },
     { value = "none", label = "No header protection, like v0.16" },
   ] },
+]
+
+[prompt.disabled_domains]
+section = "other"
+scope = "global"
+trigger = "a domain is disabled (checked by the engine on x:Domain.isEnabled)"
+title = "Disabled domains"
+v016 = "The switch that disables a domain was stored but ignored: disabled domains kept receiving mail and their users kept signing in."
+v1 = "v1 refuses mail and sign-ins for a disabled domain. The answer applies to every disabled domain of the source, including domains disabled after this question was answered."
+recommendation = "Enable them, which keeps every domain working as in v0.16. To decide per domain, first enable the domains in use in v0.16, then keep the others disabled."
+fields = [
+  { name = "action", label = "Disabled domains in v1", kind = "choice", default = "enable", options = [
+    { value = "enable", label = "Migrate them as enabled, so they work as in v0.16 (recommended)" },
+    { value = "keep", label = "Keep them disabled; v1 refuses their mail and sign-ins" },
+  ] },
+]
+
+[prompt.default_domain]
+section = "other"
+scope = "global"
+trigger = "a v0.15 account or mailing list has a name without a domain (checked by the v0.15 reader)"
+title = "Default domain"
+v016 = "v0.15 accepts account names without a domain, and users sign in with them. v0.16 and later name every account with an e-mail address."
+v1 = "Accounts and mailing lists whose name has no domain get this one. Users can still sign in without it, because it also becomes the default domain of v1."
+recommendation = "The domain that most of these users have in their e-mail address."
+fields = [
+  { name = "domain", label = "Default domain", kind = "string", required = true },
 ]
 
 [prompt.changed_defaults]
