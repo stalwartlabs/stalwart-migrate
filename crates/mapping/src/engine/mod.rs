@@ -3,6 +3,7 @@ mod finalize;
 mod normalize;
 mod path;
 mod refs;
+mod secrets;
 mod tenants;
 mod walk;
 

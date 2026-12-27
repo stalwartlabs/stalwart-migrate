@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - Unreleased
+
+### Fixed
+- `prepare` reports secrets read from a file or an environment variable on objects of a tenant, and on global DNS servers and ACME providers that a tenant uses. v1 refuses them, which failed only during `run`.
+
 ## [1.2.0] - 2026-12-21
 
 ### Added

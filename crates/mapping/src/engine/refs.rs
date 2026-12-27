@@ -193,6 +193,16 @@ pub(super) fn fix_dangling(session: &Session, outcome: &mut Outcome) {
                 fixer.report.push(fixer.key, &path, gap.unresolved(target));
             }
         }
+        if let Some(tenant) = fixer.tenant {
+            session.report_tenant_secrets(
+                &mut outcome.report,
+                &object.source,
+                &ObjectKey::with_id(TENANT_OBJECT, tenant),
+                false,
+                &object.key.object,
+                &object.value,
+            );
+        }
     }
     if !orphans.is_empty() {
         outcome
@@ -201,11 +211,16 @@ pub(super) fn fix_dangling(session: &Session, outcome: &mut Outcome) {
         outcome.dropped.extend(orphans);
     }
     if !copies.queue.is_empty() {
-        add_tenant_copies(outcome, copies, &present);
+        add_tenant_copies(session, outcome, copies, &present);
     }
 }
 
-fn add_tenant_copies(outcome: &mut Outcome, mut copies: Copies, present: &Present) {
+fn add_tenant_copies(
+    session: &Session,
+    outcome: &mut Outcome,
+    mut copies: Copies,
+    present: &Present,
+) {
     let index: FxHashMap<(&str, u64), &Value> = outcome
         .objects
         .iter()
@@ -219,6 +234,14 @@ fn add_tenant_copies(outcome: &mut Outcome, mut copies: Copies, present: &Presen
         let Some(original) = index.get(&(&*object, id)) else {
             continue;
         };
+        session.report_tenant_secrets(
+            &mut outcome.report,
+            &ObjectKey::with_id(&object, id),
+            &ObjectKey::with_id(TENANT_OBJECT, tenant),
+            true,
+            &object,
+            original,
+        );
         let key = ObjectKey::with_id(&object, copy);
         let mut value = (*original).clone();
         if let Value::Object(map) = &mut value {

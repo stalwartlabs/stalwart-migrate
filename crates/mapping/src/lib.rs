@@ -24,7 +24,7 @@ pub use engine::{
 pub use error::{Error, Result};
 pub use ids::{Instance, JmapId, ObjectKey};
 pub use prompts::{Catalogue, PromptId};
-pub use report::{Change, DropReason, Entry, Level, Question, Report};
+pub use report::{Change, DropReason, Entry, Level, Question, Report, SecretSource};
 
 use crate::{
     prompts::Catalogue as PromptCatalogue,

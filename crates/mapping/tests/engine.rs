@@ -1,7 +1,7 @@
 use mapping::{
     Answers, Change, DefaultDomain, Direction, Edition, Instance, JmapId, Level, Mapping,
-    ObjectKey, Options, Origin, Outcome, PromptId, SchemaVersion, Singletons, SourceObject,
-    ToolQuestions,
+    ObjectKey, Options, Origin, Outcome, PromptId, SchemaVersion, SecretSource, Singletons,
+    SourceObject, ToolQuestions,
 };
 use serde_json::{Value, json};
 
@@ -906,6 +906,100 @@ fn references_to_a_domain_in_another_tenant_are_errors() {
         text.contains("x:Domain/f, which is not in any tenant, while this object is in x:Tenant/b"),
         "{text}"
     );
+}
+
+#[test]
+fn tenant_objects_with_external_secrets_are_reported() {
+    // v1 refuses secrets read from a file or an environment variable on objects of a tenant, also on the copy a tenant gets of a global DNS server.
+    let mapping = Mapping::embedded().expect("mapping");
+    let answers = Answers::default();
+    let object = |object: &str, id: u64, value: Value| SourceObject {
+        key: ObjectKey::with_id(object, id),
+        value,
+    };
+    let dns = |key: Value, tenant: Option<&str>| {
+        let mut value = json!({
+            "@type": "Tsig", "description": "dns", "host": "192.0.2.1", "port": 53,
+            "keyName": "k", "key": key, "tsigAlgorithm": "hmac-sha512", "protocol": "udp",
+        });
+        if let Some(tenant) = tenant {
+            value["memberTenantId"] = tenant.into();
+        }
+        value
+    };
+    let env = || json!({"@type": "EnvironmentVariable", "variableName": "TSIG_KEY"});
+    let inputs = || {
+        vec![
+            object("x:Tenant", 1, json!({"name": "first"})),
+            object("x:DnsServer", 10, dns(env(), Some("b"))),
+            object("x:DnsServer", 11, dns(env(), None)),
+            object("x:DnsServer", 12, dns(env(), None)),
+            object(
+                "x:DnsServer",
+                13,
+                dns(json!({"@type": "Value", "secret": "s"}), Some("b")),
+            ),
+            object(
+                "x:Domain",
+                20,
+                json!({"name": "a.example.org", "memberTenantId": "b",
+                       "dnsManagement": {"@type": "Automatic", "dnsServerId": "l"}}),
+            ),
+            object(
+                "x:DkimSignature",
+                21,
+                json!({"@type": "Dkim1RsaSha256", "domainId": "u", "selector": "s1", "publicKey": "x",
+                       "privateKey": {"@type": "File", "filePath": "/k.pem"}, "memberTenantId": "b"}),
+            ),
+        ]
+    };
+    let outcome = mapping
+        .session(Direction::Forward, &answers, options())
+        .convert_all(inputs());
+    let mut errors: Vec<_> = outcome
+        .report
+        .errors()
+        .map(|e| (e.key.clone(), e.path.to_string(), e.change.clone()))
+        .collect();
+    errors.sort_by(|a, b| a.0.cmp(&b.0));
+    let secret = |source, is_copy| Change::TenantSecret {
+        source,
+        tenant: ObjectKey::with_id("x:Tenant", 1),
+        is_copy,
+    };
+    assert_eq!(
+        errors,
+        [
+            (
+                ObjectKey::with_id("x:DkimSignature", 21),
+                "privateKey".to_string(),
+                secret(SecretSource::File, false)
+            ),
+            (
+                ObjectKey::with_id("x:DnsServer", 10),
+                "key".to_string(),
+                secret(SecretSource::EnvironmentVariable, false)
+            ),
+            (
+                ObjectKey::with_id("x:DnsServer", 11),
+                "key".to_string(),
+                secret(SecretSource::EnvironmentVariable, true)
+            ),
+        ]
+    );
+    assert!(!outcome.is_complete());
+
+    let oss = mapping
+        .session(
+            Direction::Forward,
+            &answers,
+            Options {
+                edition: Edition::Oss,
+                ..options()
+            },
+        )
+        .convert_all(inputs());
+    assert_eq!(oss.report.errors().count(), 0, "{:?}", oss.report.entries);
 }
 
 fn tenant_objects() -> Vec<SourceObject> {

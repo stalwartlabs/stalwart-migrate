@@ -430,7 +430,9 @@ fn entry_issue(entry: &Entry, originals: &FxHashMap<ObjectKey, RegistryKey>) -> 
         | Change::ReferenceCleared { .. }
         | Change::ReferenceOutsideTenant { .. } => IssueKind::Dropped,
         Change::Clamped { .. } => IssueKind::Clamped,
-        Change::Dangling { .. } | Change::TenantMismatch { .. } => IssueKind::Failed,
+        Change::Dangling { .. } | Change::TenantMismatch { .. } | Change::TenantSecret { .. } => {
+            IssueKind::Failed
+        }
         Change::DefaultPinned { .. }
         | Change::DefaultInherited { .. }
         | Change::Transformed { .. }

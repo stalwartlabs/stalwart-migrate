@@ -108,11 +108,39 @@ pub enum Change {
         tenant: ObjectKey,
         target_tenant: Option<ObjectKey>,
     },
+    TenantSecret {
+        source: SecretSource,
+        tenant: ObjectKey,
+        is_copy: bool,
+    },
     Moved {
         to: Box<str>,
     },
     ReferenceCycle,
     ReferenceDeferred,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretSource {
+    EnvironmentVariable,
+    File,
+}
+
+impl SecretSource {
+    pub(crate) fn of(fields: &str) -> Option<Self> {
+        hashify::map!(fields.as_bytes(), SecretSource,
+            "x:SecretKeyEnvironmentVariable" => SecretSource::EnvironmentVariable,
+            "x:SecretKeyFile" => SecretSource::File,
+        )
+        .copied()
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SecretSource::EnvironmentVariable => "an environment variable",
+            SecretSource::File => "a file",
+        }
+    }
 }
 
 pub const COUNTER_READ: &str = "counter_read";
@@ -152,7 +180,9 @@ pub struct Entry {
 impl Entry {
     pub fn level(&self) -> Level {
         match &self.change {
-            Change::Dangling { .. } | Change::TenantMismatch { .. } => Level::Error,
+            Change::Dangling { .. }
+            | Change::TenantMismatch { .. }
+            | Change::TenantSecret { .. } => Level::Error,
             Change::Dropped { .. }
             | Change::Unknown
             | Change::Clamped { .. }
@@ -240,6 +270,24 @@ impl fmt::Display for Entry {
                     f,
                     ", while this object is in {tenant}; v1 requires both in the same tenant, so give them the same tenant in the old server (or remove it from both) and run prepare again"
                 )
+            }
+            Change::TenantSecret {
+                source,
+                tenant,
+                is_copy,
+            } => {
+                write!(f, ": read from {}, ", source.as_str())?;
+                if *is_copy {
+                    write!(
+                        f,
+                        "but objects of {tenant} use this object, so that tenant gets its own copy, and v1 does not allow this on an object of a tenant; enter the value itself in the old server and run prepare again"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "which v1 does not allow on an object of a tenant ({tenant}); enter the value itself in the old server (or remove the tenant from this object) and run prepare again"
+                    )
+                }
             }
             Change::Moved { to } => write!(f, ": moved to {to}"),
             Change::ReferenceCycle => {

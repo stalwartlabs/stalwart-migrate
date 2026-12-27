@@ -466,6 +466,12 @@
       "path": "defaultCertificateId"
     },
     {
+      "change": "tenant_secret",
+      "key": "x:DnsServer/c",
+      "level": "error",
+      "path": "password"
+    },
+    {
       "change": "transformed",
       "key": "x:AccountSettings",
       "level": "info",

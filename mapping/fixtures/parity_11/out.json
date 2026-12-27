@@ -526,6 +526,12 @@
       "path": "domainId"
     },
     {
+      "change": "tenant_secret",
+      "key": "x:DkimSignature/c",
+      "level": "error",
+      "path": "privateKey"
+    },
+    {
       "change": "transformed",
       "key": "x:AiModel/b",
       "level": "info",
